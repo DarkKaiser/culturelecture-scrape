@@ -79,8 +79,32 @@ search_year: "  "
 search_season: ""
 student:
   birth_year: 2016
+  birth_month: 5
+  birth_day: 15
 `,
 			wantErr: false,
+		},
+		{
+			name: "실패: 수강생 생년월일 누락",
+			yamlContent: `
+search_year: ""
+search_season: ""
+`,
+			wantErr:     true,
+			errContains: "student.birth_year",
+		},
+		{
+			name: "실패: 존재하지 않는 수강생 생년월일 (2월 30일)",
+			yamlContent: `
+search_year: ""
+search_season: ""
+student:
+  birth_year: 2025
+  birth_month: 2
+  birth_day: 30
+`,
+			wantErr:     true,
+			errContains: "유효한 달력 날짜가 아닙니다",
 		},
 		{
 			name: "실패: 검색연도(search_year)만 누락 (부분 입력)",

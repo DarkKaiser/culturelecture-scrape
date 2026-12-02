@@ -13,6 +13,11 @@ func NewClosedReceptionRule() *ClosedReceptionRule {
 	return &ClosedReceptionRule{}
 }
 
+// Name 필터링 사유별 집계 로그에 표시할 규칙 명칭을 반환합니다.
+func (r *ClosedReceptionRule) Name() string {
+	return "접수마감"
+}
+
 // IsExcluded 강좌의 접수 상태가 '접수마감'이면 true를 반환합니다.
 // 마감된 강좌는 ScrapeExcluded 플래그가 true로 설정되어 CSV 저장 단계에서 건너뜁니다.
 func (r *ClosedReceptionRule) IsExcluded(lecture *domain.Lecture) bool {

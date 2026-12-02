@@ -113,6 +113,7 @@ search_season: "가을"
 student:
   birth_year: 2020
   birth_month: 5
+  birth_day: 15
 providers:
   emart:
     auth_token: "test-token"
@@ -138,6 +139,7 @@ search_season: "여름"
 student:
   birth_year: 2020
   birth_month: 5
+  birth_day: 15
 `)
 
 	invalidSeasonConf := filepath.Join(tempDir, "invalid_season.yaml")
@@ -147,6 +149,7 @@ search_season: "초여름"
 student:
   birth_year: 2020
   birth_month: 5
+  birth_day: 15
 `)
 
 	invalidYamlConf := filepath.Join(tempDir, "invalid.yaml")
@@ -232,6 +235,7 @@ search_season: "%s"
 student:
   birth_year: 2020
   birth_month: 5
+  birth_day: 15
 `, season))
 
 			mock := &mockScraper{}
@@ -412,6 +416,7 @@ search_season: "봄"
 student:
   birth_year: 2020
   birth_month: 5
+  birth_day: 15
 `)
 
 	mock := &mockScraper{}
@@ -435,6 +440,7 @@ search_season: ""
 student:
   birth_year: 2020
   birth_month: 5
+  birth_day: 15
 `)
 
 	mock := &mockScraper{

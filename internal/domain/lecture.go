@@ -8,7 +8,7 @@ type Lecture struct {
 	// ------------------------------------------------------------------
 
 	// [기본 정보]
-	StoreName     string // 점포 이름 (예: "이마트 여수")
+	StoreName     string // 점포 이름 (예: "이마트 여수점")
 	Category      string // 강좌 그룹 (예: "Kids & Children")
 	Title         string // 강좌명
 	Instructor    string // 강사명
@@ -19,7 +19,7 @@ type Lecture struct {
 	StartTime    string // 시작시간 (hh:mm, 24시간 형식)
 	EndTime      string // 종료시간 (hh:mm, 24시간 형식)
 	Weekday      string // 요일 (예: "월요일")
-	Price        string // 수강료 (수집기마다 형식이 다를 수 있음. 예: "60,000원" 또는 "60000")
+	Price        string // 수강료 (예: "60,000원")
 	SessionCount string // 강좌횟수 (예: "12회")
 
 	// [상태 정보]

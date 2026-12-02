@@ -5,7 +5,10 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"log"
 	"net/http"
+	"strconv"
+	"strings"
 	"sync"
 
 	"golang.org/x/sync/errgroup"
@@ -52,9 +55,10 @@ type emGraphQLRequest struct {
 }
 
 // emLectureAPIResponse 이마트 강좌 검색 GraphQL API의 응답 데이터를 언마샬링하기 위한 구조체입니다.
+// GetClassByFiltering을 포인터로 선언하여, 스키마 변경으로 필드가 누락된 경우(nil)와 정상적인 0건 응답(Total == 0)을 구분합니다.
 type emLectureAPIResponse struct {
 	Data struct {
-		GetClassByFiltering struct {
+		GetClassByFiltering *struct {
 			Total int                `json:"total"`
 			Data  []emLectureAPIData `json:"data"`
 		} `json:"getClassByFiltering"`
@@ -392,8 +396,12 @@ func (e *Emart) Scrape(ctx context.Context) ([]domain.Lecture, error) {
 			if err != nil {
 				return fmt.Errorf("%s 문화센터 전체 강좌 갯수 파악을 위한 초기 API 요청 중 오류가 발생하였습니다 (대상 점포: %s): %w", e.name, storeName, err)
 			}
+			if totalResp.Data.GetClassByFiltering == nil {
+				return fmt.Errorf("%s 문화센터 강좌 수집 중 응답 스키마(getClassByFiltering)가 누락되었습니다 (대상 점포: %s)", e.name, storeName)
+			}
 			if totalResp.Data.GetClassByFiltering.Total == 0 {
-				return fmt.Errorf("%s 문화센터 강좌 수집 중 전체 강좌 갯수 추출에 실패하였습니다 (대상 점포: %s)", e.name, storeName)
+				log.Printf("[경고] %s %s의 조회된 강좌가 0건입니다. 해당 점포의 수집을 건너뜁니다.", e.name, storeName)
+				return nil
 			}
 
 			totalLectureCount := totalResp.Data.GetClassByFiltering.Total
@@ -417,6 +425,9 @@ func (e *Emart) Scrape(ctx context.Context) ([]domain.Lecture, error) {
 					offsetResp, err := e.fetchLectureData(offsetCtx, storeCode, startIndex0, emSearchPageSize)
 					if err != nil {
 						return fmt.Errorf("%s 문화센터 강좌 데이터 목록 요청 중 오류가 발생하였습니다 (대상 점포: %s, 오프셋 시작 위치: %d): %w", e.name, storeName, startIndex0, err)
+					}
+					if offsetResp.Data.GetClassByFiltering == nil {
+						return fmt.Errorf("%s 문화센터 강좌 목록 응답 스키마(getClassByFiltering)가 누락되었습니다 (대상 점포: %s, 오프셋 시작 위치: %d)", e.name, storeName, startIndex0)
 					}
 
 					var offsetLectures []domain.Lecture
@@ -599,9 +610,28 @@ func (e *Emart) requestGraphQL(ctx context.Context, payload any, v any) error {
 	req.Header.Set("Origin", e.cultureBaseURL)
 	req.Header.Set("Referer", e.cultureBaseURL)
 
-	// HTTP 요청을 실행하고, 응답받은 JSON을 v가 가리키는 구조체로 역직렬화합니다.
-	if err := e.fetcher.FetchJSON(req, v); err != nil {
+	// HTTP 요청을 실행하고 응답 본문을 수신합니다.
+	body, err := e.fetcher.FetchBody(req)
+	if err != nil {
 		return fmt.Errorf("이마트 API 서버와의 통신 및 데이터 수신 과정에서 오류가 발생하였습니다: %w", err)
+	}
+
+	// GraphQL은 서버 오류가 발생해도 HTTP 200 OK와 함께 "errors" 배열을 반환할 수 있으므로 먼저 확인합니다.
+	var gqlErrResp struct {
+		Errors []struct {
+			Message string `json:"message"`
+		} `json:"errors"`
+	}
+	if err := json.Unmarshal(body, &gqlErrResp); err != nil {
+		return fmt.Errorf("이마트 API 응답 데이터를 JSON 형식으로 파싱하는 과정에서 오류가 발생하였습니다: %w", err)
+	}
+	if len(gqlErrResp.Errors) > 0 {
+		return fmt.Errorf("이마트 GraphQL API가 오류를 반환하였습니다: %s", gqlErrResp.Errors[0].Message)
+	}
+
+	// 응답 JSON을 v가 가리키는 대상 구조체로 역직렬화합니다.
+	if err := json.Unmarshal(body, v); err != nil {
+		return fmt.Errorf("이마트 API 응답 데이터를 구조체로 파싱하는 과정에서 오류가 발생하였습니다: %w", err)
 	}
 
 	return nil
@@ -647,10 +677,20 @@ func (e *Emart) extractLecture(ctx context.Context, lectureData emLectureAPIData
 		return nil, fmt.Errorf("%s 문화센터 강좌 파싱 중 세부 필드 추출에 실패하였습니다 (원인: 빈 요일 문자열, 점포명: '%s', 대상 URL: %s)", e.name, storeName, e.buildDetailPageURL(lectureData.ClassID))
 	}
 
-	// 강좌 횟수: 정수형(예: 12)을 문자열로 변환합니다.
-	sessionCount := fmt.Sprintf("%d", lectureData.ClassTimes)
-	if len(sessionCount) == 0 {
-		return nil, fmt.Errorf("%s 문화센터 강좌 파싱 중 세부 필드 추출에 실패하였습니다 (원인: 강좌 횟수 데이터 누락, 점포명: '%s', 대상 URL: %s)", e.name, storeName, e.buildDetailPageURL(lectureData.ClassID))
+	// 강좌 횟수: 롯데마트 등 다른 수집기와 표기를 통일하기 위해 "N회" 형식으로 변환합니다.
+	sessionCount := fmt.Sprintf("%d회", lectureData.ClassTimes)
+
+	// 강좌 그룹: SubCategory 명칭을 우선 사용하고, 비어 있으면 MainCategory 명칭으로 폴백합니다.
+	category := strings.TrimSpace(lectureData.SubCategory.CategoryName)
+	if category == "" {
+		category = strings.TrimSpace(lectureData.MainCategory.CategoryName)
+	}
+
+	// 점포명: 이마트 API의 점포명("여수", "순천")에는 "점" 접미사가 없으므로,
+	// 롯데마트("롯데마트 여수점")와 표기를 맞추기 위해 끝이 "점"이 아니면 접미사를 붙입니다.
+	displayStoreName := storeName
+	if displayStoreName != "" && !strings.HasSuffix(displayStoreName, "점") {
+		displayStoreName += "점"
 	}
 
 	// ------------------------------------------------------------------
@@ -692,21 +732,54 @@ func (e *Emart) extractLecture(ctx context.Context, lectureData emLectureAPIData
 
 	default:
 		return &domain.Lecture{
-			StoreName:      fmt.Sprintf("%s %s", e.name, storeName),
-			Category:       "", // 이마트는 강좌 목록 뷰에 카테고리 텍스트를 별도로 제공하지 않음
+			StoreName:      fmt.Sprintf("%s %s", e.name, displayStoreName),
+			Category:       category,
 			Title:          lectureData.ClassTitle,
 			Instructor:     "", // 이마트는 강좌 목록 뷰에 강사명 텍스트를 별도로 제공하지 않음
 			StartDate:      startDate,
 			StartTime:      startTime,
 			EndTime:        endTime,
 			Weekday:        fmt.Sprintf("%s요일", weekday),
-			Price:          fmt.Sprintf("%d", lectureData.ClassFee),
+			Price:          formatKRW(lectureData.ClassFee),
 			SessionCount:   sessionCount,
 			Status:         receptionStatus,
 			DetailPageURL:  e.buildDetailPageURL(lectureData.ClassID),
 			ScrapeExcluded: false,
 		}, nil
 	}
+}
+
+// formatKRW 정수 금액을 천 단위 콤마와 "원" 접미사가 포함된 표준 한글 금액 표기로 변환합니다. (예: 60000 -> "60,000원")
+func formatKRW(amount int) string {
+	negative := amount < 0
+	s := strconv.Itoa(amount)
+	if negative {
+		s = s[1:]
+	}
+
+	n := len(s)
+	if n <= 3 {
+		if negative {
+			return "-" + s + "원"
+		}
+		return s + "원"
+	}
+
+	var b strings.Builder
+	if negative {
+		b.WriteByte('-')
+	}
+	firstGroup := n % 3
+	if firstGroup == 0 {
+		firstGroup = 3
+	}
+	b.WriteString(s[:firstGroup])
+	for i := firstGroup; i < n; i += 3 {
+		b.WriteByte(',')
+		b.WriteString(s[i : i+3])
+	}
+	b.WriteString("원")
+	return b.String()
 }
 
 // buildDetailPageURL 강좌 고유 식별자를 받아 해당 강좌의 상세 페이지 URL을 조립하여 반환합니다.

@@ -1,9 +1,72 @@
 package domain
 
 import (
+	"strings"
 	"testing"
 	"time"
 )
+
+func TestStudent_Validate(t *testing.T) {
+	tests := []struct {
+		name        string
+		student     Student
+		wantErr     bool
+		errContains string
+	}{
+		{
+			name:    "성공: 일반적인 생년월일",
+			student: Student{BirthYear: 2016, BirthMonth: 3, BirthDay: 18},
+			wantErr: false,
+		},
+		{
+			name:    "성공: 윤년 2월 29일",
+			student: Student{BirthYear: 2024, BirthMonth: 2, BirthDay: 29},
+			wantErr: false,
+		},
+		{
+			name:        "실패: 출생연도 누락(0)",
+			student:     Student{BirthYear: 0, BirthMonth: 3, BirthDay: 18},
+			wantErr:     true,
+			errContains: "student.birth_year",
+		},
+		{
+			name:        "실패: 출생월 범위 초과(13)",
+			student:     Student{BirthYear: 2016, BirthMonth: 13, BirthDay: 18},
+			wantErr:     true,
+			errContains: "student.birth_month",
+		},
+		{
+			name:        "실패: 출생일 누락(0)",
+			student:     Student{BirthYear: 2016, BirthMonth: 3, BirthDay: 0},
+			wantErr:     true,
+			errContains: "student.birth_day",
+		},
+		{
+			name:        "실패: 존재하지 않는 달력 날짜 (평년 2월 29일)",
+			student:     Student{BirthYear: 2025, BirthMonth: 2, BirthDay: 29},
+			wantErr:     true,
+			errContains: "유효한 달력 날짜가 아닙니다",
+		},
+		{
+			name:        "실패: 존재하지 않는 달력 날짜 (4월 31일)",
+			student:     Student{BirthYear: 2025, BirthMonth: 4, BirthDay: 31},
+			wantErr:     true,
+			errContains: "유효한 달력 날짜가 아닙니다",
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			err := tt.student.Validate()
+			if (err != nil) != tt.wantErr {
+				t.Fatalf("Validate() error = %v, wantErr %v", err, tt.wantErr)
+			}
+			if tt.wantErr && tt.errContains != "" && !strings.Contains(err.Error(), tt.errContains) {
+				t.Errorf("Validate() 에러 메시지 불일치: got=%q, want contains %q", err.Error(), tt.errContains)
+			}
+		})
+	}
+}
 
 func TestStudent_CalculateAge(t *testing.T) {
 	// 구조체명 변경에 맞게 변현된 시나리오 기반 테스트 정의
@@ -75,18 +138,28 @@ func TestStudent_CalculateMonths(t *testing.T) {
 			wantMonths: 2,
 		},
 		{
-			name:    "에지 케이스 (월말 처리): 1월 31일생의 2월 28일",
-			student: Student{BirthYear: 2025, BirthMonth: 1, BirthDay: 31},
-			// time 패키지의 AddDate(0, 1, 0) 특성상 1월 31일 + 1개월 = 3월 3일로 계산됨 (내부 동작 구조)
-			// 작성자의 의도(birthday.Unix() > now.Unix()) 구현에 맞춘 기댓값 검증
+			name:       "에지 케이스 (월말 처리): 1월 31일생의 2월 28일",
+			student:    Student{BirthYear: 2025, BirthMonth: 1, BirthDay: 31},
 			now:        time.Date(2025, 2, 28, 0, 0, 0, 0, time.Local),
-			wantMonths: 0, // 3월 3일 > 2월 28일 이므로 0개월 반환
+			wantMonths: 0, // 2월 28일은 31일 미만이므로 아직 1개월 미충족
 		},
 		{
-			name:       "에지 케이스 (월말 처리): 1월 31일생의 3월 3일 (1개월 충족 기준일 확인)",
+			name:       "에지 케이스 (월말 처리): 1월 31일생의 3월 1일 (1개월 충족)",
 			student:    Student{BirthYear: 2025, BirthMonth: 1, BirthDay: 31},
-			now:        time.Date(2025, 3, 3, 0, 0, 0, 0, time.Local), // time.AddDate()가 3/3을 한달로 잡는 시점
+			now:        time.Date(2025, 3, 1, 0, 0, 0, 0, time.Local),
 			wantMonths: 1,
+		},
+		{
+			name:       "에지 케이스 (월말 드리프트 방지): 1월 31일생의 5월 31일 (정확히 4개월)",
+			student:    Student{BirthYear: 2025, BirthMonth: 1, BirthDay: 31},
+			now:        time.Date(2025, 5, 31, 0, 0, 0, 0, time.Local),
+			wantMonths: 4,
+		},
+		{
+			name:       "에지 케이스 (월말 드리프트 방지): 1월 31일생의 이듬해 1월 31일 (정확히 만 1년 = 12개월)",
+			student:    Student{BirthYear: 2025, BirthMonth: 1, BirthDay: 31},
+			now:        time.Date(2026, 1, 31, 0, 0, 0, 0, time.Local),
+			wantMonths: 12,
 		},
 		{
 			name:       "에지 케이스 (윤년 처리): 윤년 2월 29일생의 이듬해 평년 2월 28일",

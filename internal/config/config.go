@@ -51,5 +51,10 @@ func Load(path string) (*Config, error) {
 		return nil, fmt.Errorf("설정 초기화 오류: 검색연도(search_year)와 검색시즌(search_season)은 둘 다 입력하거나, 자동 감지를 위해 둘 다 비워야 합니다")
 	}
 
+	// 수강생 생년월일이 누락되었거나 존재하지 않는 날짜(예: 2월 30일)이면 연령 필터링이 오작동하므로 즉시 차단합니다.
+	if err := cfg.Student.Validate(); err != nil {
+		return nil, fmt.Errorf("설정 초기화 오류: %w", err)
+	}
+
 	return cfg, nil
 }
