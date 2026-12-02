@@ -37,7 +37,7 @@ func TestNewEmart(t *testing.T) {
 		wantErr    bool
 	}{
 		{
-			name: "성공 - 정상적인 생성",
+			name: "성공 - 정상적인 생성 (수동 연도 지정)",
 			criteria: scraper.SearchCriteria{
 				SearchYear: "2024",
 			},
@@ -45,12 +45,10 @@ func TestNewEmart(t *testing.T) {
 			wantErr: false,
 		},
 		{
-			name: "실패 - 검색 연도 누락",
-			criteria: scraper.SearchCriteria{
-				SearchYear: "  ", // 공백만 있는 경우
-			},
-			apiKey:  "dummy-key",
-			wantErr: true,
+			name:     "성공 - 자동 감지 모드 (연도·시즌 생략)",
+			criteria: scraper.SearchCriteria{},
+			apiKey:   "dummy-key",
+			wantErr:  false,
 		},
 	}
 

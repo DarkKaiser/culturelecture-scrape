@@ -187,9 +187,9 @@ search_year: 2024
 			wantErrContains: "템플릿 검증 오류: 지정된 엑셀 템플릿 경로",
 		},
 		{
-			name:            "필수값_빈문자열(검색연도)",
+			name:            "부분_입력_오류(검색연도만_공백)",
 			args:            []string{"-config", missingYearConf, "-template", validTemplate},
-			wantErrContains: "검증 오류: 검색연도 및 검색시즌은 공백으로만 구성될 수 없습니다",
+			wantErrContains: "검색연도(search_year)와 검색시즌(search_season)은 둘 다 입력하거나, 자동 감지를 위해 둘 다 비워야 합니다",
 		},
 		{
 			name:            "유효하지_않은_검색시즌",
@@ -418,5 +418,35 @@ student:
 	err := run([]string{"-config", conf}, mock)
 	if err != nil {
 		t.Errorf("emart auth_token 미설정 시에도 run()은 에러 없이 완료되어야 합니다: %v", err)
+	}
+}
+
+// ===========================================================================
+// TestRun_AutoDetectTermMode: 연도·시즌 생략(자동 감지 모드) 시 정상 실행 검증
+// ===========================================================================
+
+func TestRun_AutoDetectTermMode(t *testing.T) {
+	tempDir := chdirTemp(t)
+	newTempTemplate(t, filepath.Join(tempDir, "culturelecture-scrape.template.xlsx"))
+	conf := filepath.Join(tempDir, "cfg.yaml")
+	newTempConfig(t, conf, `
+search_year: ""
+search_season: ""
+student:
+  birth_year: 2020
+  birth_month: 5
+`)
+
+	mock := &mockScraper{
+		lectures: []domain.Lecture{
+			{Title: "자동 감지 모의 강좌", StoreName: "테스트점", StartDate: "2026-12-05", StartTime: "11:00", Weekday: "토요일", Status: domain.ReceptionStatusPossible},
+		},
+	}
+
+	if err := run([]string{"-config", conf}, mock); err != nil {
+		t.Errorf("자동 감지 모드에서 run()은 에러 없이 완료되어야 합니다: %v", err)
+	}
+	if mock.scrapeCallCount != 1 {
+		t.Errorf("mock.Scrape() 호출 횟수: got=%d, want=1", mock.scrapeCallCount)
 	}
 }

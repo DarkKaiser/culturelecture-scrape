@@ -12,7 +12,6 @@ import (
 
 	"github.com/darkkaiser/culturelecture-scrape/internal/domain"
 	"github.com/darkkaiser/culturelecture-scrape/internal/scraper"
-	"github.com/darkkaiser/notify-server/pkg/strutil"
 )
 
 // emSearchPageSize 이마트 문화센터 GraphQL API의 단일 호출당 요청할 강좌 데이터의 최대 건수입니다.
@@ -194,13 +193,9 @@ type emCategoryAPIResponse struct {
 }
 
 // NewEmart 이마트 스크래퍼를 생성하여 반환합니다.
-func NewEmart(criteria scraper.SearchCriteria, apiKey string) (*Emart, error) {
-	// 검색년도는 API 요청에 필수적인 식별자이므로 누락을 허용하지 않습니다.
-	searchYear := strutil.NormalizeSpace(criteria.SearchYear)
-	if searchYear == "" {
-		return nil, fmt.Errorf("유효하지 않은 검색 조건입니다: 이마트 API 요청에 필수적인 검색 연도가 누락되었습니다 (입력값 - 검색 연도: '%s')", searchYear)
-	}
-
+// 이마트 GraphQL API는 현재 모집 중인 강좌를 자동으로 조회하므로,
+// 연도·시즌이 비어 있는 자동 감지 모드에서도 별도 제약 없이 생성됩니다.
+func NewEmart(_ scraper.SearchCriteria, apiKey string) (*Emart, error) {
 	return &Emart{
 		name:           "이마트",
 		cultureBaseURL: "https://www.cultureclub.emart.com",

@@ -29,31 +29,183 @@ func setupLottemartMockServer(handler http.HandlerFunc) (*httptest.Server, *Lott
 }
 
 func TestNewLottemart(t *testing.T) {
-	criteria := scraper.SearchCriteria{
-		SearchYear:       "2024",
-		SearchSeasonCode: "1", // 봄학기
+	tests := []struct {
+		name            string
+		criteria        scraper.SearchCriteria
+		wantAutoDetect  bool
+		wantTermCodes   []string
+		wantErr         bool
+	}{
+		{
+			name: "성공 - 수동 연도 및 시즌 코드 지정",
+			criteria: scraper.SearchCriteria{
+				SearchYear:       "2024",
+				SearchSeasonCode: "1", // 봄학기
+			},
+			wantAutoDetect: false,
+			wantTermCodes:  []string{"202401"},
+			wantErr:        false,
+		},
+		{
+			name:           "성공 - 자동 감지 모드 (연도·시즌 생략)",
+			criteria:       scraper.SearchCriteria{},
+			wantAutoDetect: true,
+			wantTermCodes:  nil,
+			wantErr:        false,
+		},
+		{
+			name: "실패 - 연도만 지정하고 시즌 코드 누락",
+			criteria: scraper.SearchCriteria{
+				SearchYear: "2024",
+			},
+			wantErr: true,
+		},
+		{
+			name: "실패 - 시즌 코드만 지정하고 연도 누락",
+			criteria: scraper.SearchCriteria{
+				SearchSeasonCode: "4",
+			},
+			wantErr: true,
+		},
 	}
 
-	l, err := NewLottemart(criteria)
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			l, err := NewLottemart(tt.criteria)
+			if (err != nil) != tt.wantErr {
+				t.Fatalf("NewLottemart() error = %v, wantErr %v", err, tt.wantErr)
+			}
+			if tt.wantErr {
+				return
+			}
+			if l == nil {
+				t.Fatal("NewLottemart()가 nil을 반환했습니다.")
+			}
+			if l.name != "롯데마트" {
+				t.Errorf("NewLottemart() 스크래퍼 이름 = %s, 기대값 = %s", l.name, "롯데마트")
+			}
+			if l.autoDetectTerms != tt.wantAutoDetect {
+				t.Errorf("autoDetectTerms = %v, want %v", l.autoDetectTerms, tt.wantAutoDetect)
+			}
+			if len(l.searchTermCodes) != len(tt.wantTermCodes) {
+				t.Fatalf("searchTermCodes 길이 불일치: got=%v, want=%v", l.searchTermCodes, tt.wantTermCodes)
+			}
+			for i := range tt.wantTermCodes {
+				if l.searchTermCodes[i] != tt.wantTermCodes[i] {
+					t.Errorf("searchTermCodes[%d] = %q, want %q", i, l.searchTermCodes[i], tt.wantTermCodes[i])
+				}
+			}
+			if len(l.stores) == 0 {
+				t.Error("NewLottemart() 수집 대상 점포 목록이 비어 있습니다.")
+			}
+			if len(l.lectureGroups) == 0 {
+				t.Error("NewLottemart() 수집 대상 강좌군 목록이 비어 있습니다.")
+			}
+		})
+	}
+}
 
-	if err != nil {
-		t.Fatalf("NewLottemart() 예기치 않은 에러 발생: %v", err)
+func TestLottemart_Validate_AutoDetectTerms(t *testing.T) {
+	baseCourseListHTML := func(termSelectHTML string) string {
+		return fmt.Sprintf(`
+			<html><body>
+				%s
+				<div class="wrapper1"><div class="wrapper2"><div class="wrapper3">
+					<div id="baby-tit"></div>
+					<dd><ul><li><div>
+						<input value="21"> 음악감성
+					</div></li></ul></dd>
+				</div></div></div>
+			</body></html>
+		`, termSelectHTML)
 	}
 
-	if l == nil {
-		t.Fatal("NewLottemart()가 nil을 반환했습니다.")
+	storeMainHTML := `
+		<html><body>
+			<div id="contents">
+				<div class="branch_main-wrap">
+					<div class="branch_info-area">
+						<div class="branch_spot-area">
+							<h3>송파점</h3>
+						</div>
+					</div>
+				</div>
+			</div>
+		</body></html>
+	`
+
+	tests := []struct {
+		name          string
+		termSelect    string
+		wantTermCodes []string
+		wantErr       bool
+	}{
+		{
+			name: "성공 - 단일 학기 자동 감지 (value 개행 공백 정리 포함)",
+			termSelect: `<select id="search_term_cd" name="search_term_cd">
+				<option value="">학기</option>
+				<option value="202604
+" selected="selected">2026년 겨울</option>
+			</select>`,
+			wantTermCodes: []string{"202604"},
+			wantErr:       false,
+		},
+		{
+			name: "성공 - 학기 전환기 복수 학기 자동 감지 및 중복 제거",
+			termSelect: `<select id="search_term_cd" name="search_term_cd">
+				<option value="">학기</option>
+				<option value="202604">2026년 겨울</option>
+				<option value="202701" selected="selected">2027년 봄</option>
+				<option value="202604">2026년 겨울 중복</option>
+			</select>`,
+			wantTermCodes: []string{"202604", "202701"},
+			wantErr:       false,
+		},
+		{
+			name: "실패 - 유효한 학기 코드 옵션이 없음",
+			termSelect: `<select id="search_term_cd" name="search_term_cd">
+				<option value="">학기</option>
+			</select>`,
+			wantErr: true,
+		},
 	}
 
-	if l.name != "롯데마트" {
-		t.Errorf("NewLottemart() 스크래퍼 이름 = %s, 기대값 = %s", l.name, "롯데마트")
-	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				w.Header().Set("Content-Type", "text/html; charset=utf-8")
+				w.WriteHeader(http.StatusOK)
+				if strings.Contains(r.URL.Path, "courselist.do") {
+					w.Write([]byte(baseCourseListHTML(tt.termSelect)))
+				} else if strings.Contains(r.URL.Path, "main.do") {
+					w.Write([]byte(storeMainHTML))
+				}
+			}))
+			defer ts.Close()
 
-	if len(l.stores) == 0 {
-		t.Error("NewLottemart() 수집 대상 점포 목록이 비어 있습니다.")
-	}
+			l, err := NewLottemart(scraper.SearchCriteria{})
+			if err != nil {
+				t.Fatalf("자동 감지 모드 NewLottemart() 실패: %v", err)
+			}
+			l.cultureBaseURL = ts.URL
+			l.stores = map[string]string{"0038": "송파점"}
+			l.lectureGroups = map[string]map[string]string{"baby-tit": {"21": "음악감성"}}
 
-	if len(l.lectureGroups) == 0 {
-		t.Error("NewLottemart() 수집 대상 강좌군 목록이 비어 있습니다.")
+			err = l.Validate(context.Background())
+			if (err != nil) != tt.wantErr {
+				t.Fatalf("Validate() error = %v, wantErr %v", err, tt.wantErr)
+			}
+			if !tt.wantErr {
+				if len(l.searchTermCodes) != len(tt.wantTermCodes) {
+					t.Fatalf("감지된 학기 수 불일치: got=%v, want=%v", l.searchTermCodes, tt.wantTermCodes)
+				}
+				for i := range tt.wantTermCodes {
+					if l.searchTermCodes[i] != tt.wantTermCodes[i] {
+						t.Errorf("searchTermCodes[%d] = %q, want %q", i, l.searchTermCodes[i], tt.wantTermCodes[i])
+					}
+				}
+			}
+		})
 	}
 }
 
@@ -374,7 +526,7 @@ func TestLottemart_fetchSearchPage(t *testing.T) {
 		},
 	}
 
-	searchURL, doc, err := l.fetchSearchPage(context.Background(), 2, "0038")
+	searchURL, doc, err := l.fetchSearchPage(context.Background(), 2, "0038", "202401")
 
 	if err != nil {
 		t.Fatalf("Lottemart.fetchSearchPage() 예기치 않은 에러: %v", err)
@@ -448,6 +600,80 @@ func TestLottemart_Scrape(t *testing.T) {
 
 	if len(lectures) > 0 && lectures[0].Title != "기구 필라테스" {
 		t.Errorf("수집된 데이터 불일치: 기대 이름 = 기구 필라테스, 실제 = %s", lectures[0].Title)
+	}
+}
+
+func TestLottemart_Scrape_MultipleTerms(t *testing.T) {
+	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "text/html; charset=utf-8")
+		w.WriteHeader(http.StatusOK)
+
+		if err := r.ParseForm(); err != nil {
+			t.Fatalf("요청 폼 파싱 실패: %v", err)
+		}
+		termCode := r.Form.Get("search_term_cd")
+		switch termCode {
+		case "202604":
+			w.Write([]byte(`
+				<html><body><table><tbody>
+					<tr pageinfo="1|1|1|1|0|0">
+						<td><div class="info-txt"><a href="#" onclick="javascript:goDetail('WINTER01', '1')">겨울 특강</a></div></td>
+						<td>김겨울</td>
+						<td>2026.12.12(토) 10:00~11:00</td>
+						<td>1회 5,000원</td>
+						<td><div><div><a class="btn-status">바로신청</a></div></div></td>
+					</tr>
+				</tbody></table></body></html>
+			`))
+		case "202701":
+			w.Write([]byte(`
+				<html><body><table><tbody>
+					<tr pageinfo="1|1|1|1|0|0">
+						<td><div class="info-txt"><a href="#" onclick="javascript:goDetail('SPRING01', '1')">봄 특강</a></div></td>
+						<td>이봄</td>
+						<td>2027.03.06(토) 11:00~12:00</td>
+						<td>1회 8,000원</td>
+						<td><div><div><a class="btn-status">바로신청</a></div></div></td>
+					</tr>
+				</tbody></table></body></html>
+			`))
+		default:
+			t.Errorf("예상하지 못한 학기 코드 요청: %q", termCode)
+		}
+	}))
+	defer ts.Close()
+
+	l, _ := NewLottemart(scraper.SearchCriteria{})
+	l.cultureBaseURL = ts.URL
+	l.stores = map[string]string{"705": "여수점"}
+	l.lectureGroups = map[string]map[string]string{"category1": {"11": "특강"}}
+
+	// Validate 없이 학기 코드가 비어 있을 때는 에러 반환 확인
+	if _, err := l.Scrape(context.Background()); err == nil {
+		t.Fatal("학기 코드가 비어 있을 때 Scrape()는 에러를 반환해야 합니다")
+	}
+
+	// 복수 학기 설정 후 동시 수집 검증
+	l.searchTermCodes = []string{"202604", "202701"}
+	lectures, err := l.Scrape(context.Background())
+	if err != nil {
+		t.Fatalf("복수 학기 Scrape() 실패: %v", err)
+	}
+	if len(lectures) != 2 {
+		t.Fatalf("복수 학기 수집 강좌 수 불일치: got=%d, want=2", len(lectures))
+	}
+
+	foundWinter, foundSpring := false, false
+	for _, lec := range lectures {
+		if lec.Title == "겨울 특강" && strings.Contains(lec.DetailPageURL, "search_term_cd=202604") {
+			foundWinter = true
+		}
+		if lec.Title == "봄 특강" && strings.Contains(lec.DetailPageURL, "search_term_cd=202701") {
+			foundSpring = true
+		}
+	}
+	if !foundWinter || !foundSpring {
+		t.Errorf("각 학기 강좌 및 상세 URL 학기 코드 매핑 누락: winter=%v, spring=%v, lectures=%+v", foundWinter, foundSpring, lectures)
 	}
 }
 
@@ -567,7 +793,7 @@ func TestLottemart_extractLecture(t *testing.T) {
 				t.Fatalf("테스트용 DOM 구성 오류. HTML: %s", wrappedHTML)
 			}
 
-			lecture, err := l.extractLecture(context.Background(), s, storeCode, storeName, searchURL)
+			lecture, err := l.extractLecture(context.Background(), s, storeCode, storeName, "202401", searchURL)
 			
 			if (err != nil) != tt.wantErr {
 				t.Errorf("Lottemart.extractLecture() error = %v, wantErr %v", err, tt.wantErr)

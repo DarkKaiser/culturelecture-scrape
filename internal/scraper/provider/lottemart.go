@@ -3,6 +3,7 @@ package provider
 import (
 	"context"
 	"fmt"
+	"log"
 	"net/http"
 	"net/url"
 	"regexp"
@@ -55,10 +56,14 @@ type Lottemart struct {
 	// fetcher HTTP 요청을 수행하는 공유 클라이언트입니다.
 	fetcher *scraper.Fetcher
 
-	// searchTermCode 롯데마트 API 요청 시 사용되는 조회 대상 학기(시즌)의 고유 식별 코드입니다.
+	// autoDetectTerms true이면 Validate() 시점에 롯데마트 강좌 페이지(<select id="search_term_cd">)에서
+	// 현재 모집 중인 모든 학기 코드를 자동으로 감지합니다.
+	autoDetectTerms bool
+
+	// searchTermCodes 롯데마트 API 요청 시 사용되는 조회 대상 학기(시즌)의 고유 식별 코드 목록입니다.
 	// 검색 연도(예: "2024")와 학기 코드(예: "1")를 조합하여 "yyyy0s" 형식으로 생성되며, API의 'search_term_cd' 파라미터에 매핑됩니다.
-	// 예: "202401" (2024년 봄학기)
-	searchTermCode string
+	// 수동 지정 시 단일 값(예: ["202401"])으로 초기화되며, 자동 감지 모드에서는 Validate() 시점에 동적으로 채워집니다.
+	searchTermCodes []string
 
 	// stores 수집 대상 점포 목록입니다. (점포코드 -> 점포명)
 	stores map[string]string
@@ -75,9 +80,18 @@ func NewLottemart(criteria scraper.SearchCriteria) (*Lottemart, error) {
 	searchYear := strutil.NormalizeSpace(criteria.SearchYear)
 	searchSeasonCode := strutil.NormalizeSpace(criteria.SearchSeasonCode)
 
-	// 검색년도와 학기(시즌) 코드는 API 요청에 필수적인 식별자이므로 누락을 허용하지 않습니다.
-	if searchYear == "" || searchSeasonCode == "" {
-		return nil, fmt.Errorf("유효하지 않은 검색 조건입니다: 롯데마트 API 요청에 필수적인 검색 연도 및 학기(시즌) 코드가 누락되었습니다 (입력값 - 검색 연도: '%s', 학기 코드: '%s')", searchYear, searchSeasonCode)
+	// 검색연도와 학기(시즌) 코드는 둘 다 입력(수동 지정)하거나 둘 다 비워야(자동 감지) 합니다.
+	var autoDetectTerms bool
+	var searchTermCodes []string
+	switch {
+	case searchYear == "" && searchSeasonCode == "":
+		autoDetectTerms = true
+	case searchYear != "" && searchSeasonCode != "":
+		// 롯데마트 API 명세에 맞춰 검색 연도와 학기(시즌) 코드를 결합하여 검색용 고유 식별자("yyyy0s" 포맷)를 생성합니다.
+		// 예: 2024년 봄학기(시즌 코드: "1")의 경우, "2024"와 "1"을 조합하여 "202401"로 변환
+		searchTermCodes = []string{fmt.Sprintf("%s0%s", searchYear, searchSeasonCode)}
+	default:
+		return nil, fmt.Errorf("유효하지 않은 검색 조건입니다: 롯데마트 검색 연도 및 학기(시즌) 코드는 둘 다 입력하거나, 자동 감지를 위해 둘 다 비워야 합니다 (입력값 - 검색 연도: '%s', 학기 코드: '%s')", searchYear, searchSeasonCode)
 	}
 
 	return &Lottemart{
@@ -85,9 +99,8 @@ func NewLottemart(criteria scraper.SearchCriteria) (*Lottemart, error) {
 		cultureBaseURL: "https://culture.lottemart.com",
 		fetcher:        scraper.NewFetcher(),
 
-		// 롯데마트 API 명세에 맞춰 검색 연도와 학기(시즌) 코드를 결합하여 검색용 고유 식별자("yyyy0s" 포맷)를 생성합니다.
-		// 예: 2024년 봄학기(시즌 코드: "1")의 경우, "2024"와 "1"을 조합하여 "202401"로 변환
-		searchTermCode: fmt.Sprintf("%s0%s", searchYear, searchSeasonCode),
+		autoDetectTerms: autoDetectTerms,
+		searchTermCodes: searchTermCodes,
 
 		stores: map[string]string{
 			"705": "여수점",
@@ -140,14 +153,26 @@ func (l *Lottemart) Name() string {
 }
 
 // Validate 스크래핑 작업을 시작하기 전, 설정값이 실제 롯데마트 시스템과 정합성이 맞는지 사전 검증합니다.
+// 자동 감지 모드(autoDetectTerms=true)에서는 강좌 목록 페이지의 <select id="search_term_cd">에서
+// 현재 모집 중인 모든 학기 코드를 함께 추출합니다.
 func (l *Lottemart) Validate(ctx context.Context) error {
-	// 수집 대상으로 설정된 각 강좌군이 롯데마트 강좌 목록 페이지의 실제 카테고리 메뉴에 존재하는지 확인합니다.
-	validLectureGroups, err := l.validateLectureGroups(ctx)
+	// 강좌 목록 페이지를 1회만 요청하여 강좌군 정합성 검증과 모집 학기 자동 감지를 함께 수행합니다.
+	doc, err := l.fetchCourseListPage(ctx)
 	if err != nil {
 		return fmt.Errorf("%s 문화센터 강좌군 정보 검증 중 내/외부 시스템 오류가 발생했습니다: %w", l.name, err)
 	}
-	if !validLectureGroups {
+
+	if !l.validateLectureGroupsDoc(doc) {
 		return fmt.Errorf("%s 문화센터에 설정된 강좌군 코드가 유효하지 않거나 실제 시스템 데이터와 일치하지 않습니다", l.name)
+	}
+
+	if l.autoDetectTerms {
+		termCodes, termLabels := extractAvailableTerms(doc)
+		if len(termCodes) == 0 {
+			return fmt.Errorf("%s 문화센터 강좌 페이지에서 현재 모집 중인 학기 코드(search_term_cd)를 찾을 수 없습니다", l.name)
+		}
+		l.searchTermCodes = termCodes
+		log.Printf("▶ %s 자동 감지된 모집 학기: %s", l.name, strings.Join(termLabels, ", "))
 	}
 
 	// 수집 대상으로 설정된 각 점포가 롯데마트 점포 페이지에 실제로 존재하는지 확인합니다.
@@ -189,27 +214,40 @@ func (l *Lottemart) validateStore(ctx context.Context, storeCode, storeName stri
 	return true, nil
 }
 
+// fetchCourseListPage 롯데마트 강좌 목록 웹페이지(courselist.do)의 HTML DOM을 가져옵니다.
+func (l *Lottemart) fetchCourseListPage(ctx context.Context) (*goquery.Document, error) {
+	req, err := http.NewRequestWithContext(ctx, "GET", fmt.Sprintf("%s/cu/gus/course/courseinfo/courselist.do", l.cultureBaseURL), nil)
+	if err != nil {
+		return nil, fmt.Errorf("롯데마트 강좌군(카테고리) 정보 조회를 위한 HTTP 요청 객체 생성 중 오류가 발생하였습니다: %w", err)
+	}
+
+	doc, err := l.fetcher.FetchHTML(req)
+	if err != nil {
+		return nil, err
+	}
+
+	return doc, nil
+}
+
 // validateLectureGroups 롯데마트 강좌 목록 웹페이지를 직접 호출하고 문서 구조(HTML)를 분석하여,
 // 수집 대상으로 설정된 강좌군(카테고리) 탭과 강좌군 코드·명칭이 실제 UI 메뉴 상에 빠짐없이 존재하는지 교차 검증합니다.
 func (l *Lottemart) validateLectureGroups(ctx context.Context) (bool, error) {
-	// 롯데마트 강좌 목록 페이지의 HTML을 가져오기 위한 GET 요청 객체를 생성합니다.
-	req, err := http.NewRequestWithContext(ctx, "GET", fmt.Sprintf("%s/cu/gus/course/courseinfo/courselist.do", l.cultureBaseURL), nil)
-	if err != nil {
-		return false, fmt.Errorf("롯데마트 강좌군(카테고리) 정보 조회를 위한 HTTP 요청 객체 생성 중 오류가 발생하였습니다: %w", err)
-	}
-
-	// 강좌 목록 페이지의 HTML을 파싱하여 DOM 구조로 가져옵니다.
-	doc, err := l.fetcher.FetchHTML(req)
+	doc, err := l.fetchCourseListPage(ctx)
 	if err != nil {
 		return false, err
 	}
 
+	return l.validateLectureGroupsDoc(doc), nil
+}
+
+// validateLectureGroupsDoc 이미 조회된 강좌 목록 HTML DOM에서 강좌군 탭과 하위 코드·명칭의 정합성을 검증합니다.
+func (l *Lottemart) validateLectureGroupsDoc(doc *goquery.Document) bool {
 	// 설정된 각 강좌군 탭을 순회하며, 탭 ID와 탭 내 강좌군 코드·명칭 양면으로 정합성을 교차 검증합니다.
 	for tabID, subGroups := range l.lectureGroups {
 		// 강좌군 탭 ID에 해당하는 DOM 요소가 정확히 1개 존재하는지 확인합니다.
 		sel := doc.Find(fmt.Sprintf("#%s", tabID))
 		if sel.Length() != 1 {
-			return false, nil
+			return false
 		}
 
 		// 탭 내의 각 강좌군 코드를 순회하며, input 요소의 존재 여부와 표시 명칭을 검증합니다.
@@ -222,12 +260,46 @@ func (l *Lottemart) validateLectureGroups(ctx context.Context) (bool, error) {
 			// 강좌군 코드와 매칭되는 input 요소를 탐색하고, 인접한 표시 텍스트가 설정된 강좌군명과 일치하는지 검증합니다.
 			subSel := sel.Parent().Parent().Parent().Find(fmt.Sprintf("dd > ul > li > div > input[value='%s']", code))
 			if subSel.Length() != 1 || strutil.NormalizeSpace(subSel.Parent().Text()) != name {
-				return false, nil
+				return false
 			}
 		}
 	}
 
-	return true, nil
+	return true
+}
+
+// extractAvailableTerms 강좌 목록 페이지의 <select id="search_term_cd"> 요소에서
+// 현재 모집 중인 모든 학기 코드와 표시 라벨을 순서대로 추출합니다.
+// 실제 HTML의 value 속성에 개행이나 공백이 포함될 수 있으므로(예: "202604\n") 앞뒤 공백을 제거합니다.
+func extractAvailableTerms(doc *goquery.Document) ([]string, []string) {
+	var codes []string
+	var labels []string
+	seen := make(map[string]struct{})
+
+	doc.Find("#search_term_cd option").Each(func(_ int, s *goquery.Selection) {
+		rawVal, exists := s.Attr("value")
+		if !exists {
+			return
+		}
+		code := strings.TrimSpace(rawVal)
+		if code == "" {
+			return
+		}
+		if _, dup := seen[code]; dup {
+			return
+		}
+		seen[code] = struct{}{}
+
+		codes = append(codes, code)
+		text := strutil.NormalizeSpace(s.Text())
+		if text != "" {
+			labels = append(labels, fmt.Sprintf("%s(%s)", text, code))
+		} else {
+			labels = append(labels, code)
+		}
+	})
+
+	return codes, labels
 }
 
 // Scrape 설정된 모든 점포를 대상으로 롯데마트 문화센터 강좌 정보를 수집하여 반환합니다.
@@ -238,8 +310,12 @@ func (l *Lottemart) validateLectureGroups(ctx context.Context) (bool, error) {
 //
 // 각 계층의 동시성은 SetLimit으로 제한하여 대상 서버에 과도한 부하를 주지 않도록 합니다.
 func (l *Lottemart) Scrape(ctx context.Context) ([]domain.Lecture, error) {
-	// [1단계] 점포 단위 병렬 스크래핑 환경 구성
-	// 대상 서버의 과부하 및 IP 차단을 방지하기 위해 최대 5개의 점포만 동시에 스크래핑합니다.
+	if len(l.searchTermCodes) == 0 {
+		return nil, fmt.Errorf("%s 문화센터 수집 대상 학기 코드가 설정되지 않았습니다 (Validate()를 먼저 호출하거나 검색 조건을 지정하세요)", l.name)
+	}
+
+	// [1단계] 학기·점포 단위 병렬 스크래핑 환경 구성
+	// 대상 서버의 과부하 및 IP 차단을 방지하기 위해 최대 5개의 작업만 동시에 스크래핑합니다.
 	storeGroup, storeCtx := errgroup.WithContext(ctx)
 	storeGroup.SetLimit(5)
 
@@ -248,109 +324,111 @@ func (l *Lottemart) Scrape(ctx context.Context) ([]domain.Lecture, error) {
 	var lectures []domain.Lecture
 	var mu sync.Mutex
 
-	for storeCode, storeName := range l.stores {
-		// 루프 변수 클로저 캡처 방지 (Go 1.22 이전 버전 구문 호환 보장)
-		storeCode, storeName := storeCode, storeName
+	for _, termCode := range l.searchTermCodes {
+		for storeCode, storeName := range l.stores {
+			// 루프 변수 클로저 캡처 방지 (Go 1.22 이전 버전 구문 호환 보장)
+			termCode, storeCode, storeName := termCode, storeCode, storeName
 
-		storeGroup.Go(func() error {
-			// [사전 단계] 페이지네이션 메타데이터 확보
-			// 첫 번째 페이지를 우선 요청하여 수집해야 할 전체 페이지 수를 파악합니다.
-			_, doc, err := l.fetchSearchPage(storeCtx, 1, storeCode)
-			if err != nil {
-				return fmt.Errorf("%s 문화센터의 강좌 페이지 수 파악을 위한 초기 정보 조회에 실패했습니다 (점포 코드: %s): %w", l.name, storeCode, err)
-			}
-
-			// 페이지 정보는 마지막 <tr> 요소의 'pageinfo' 속성에서 추출합니다.
-			rawPageInfo, exists := doc.Find("tr:last-child").Attr("pageinfo")
-			if !exists {
-				return fmt.Errorf("%s 문화센터 강좌 목록에서 전체 페이지 수를 산정하기 위한 메타데이터 속성('pageinfo')을 찾을 수 없습니다", l.name)
-			}
-
-			// ---------------------------------
-			// pageinfo 값 형식 : 1|5|85|61|0|24
-			// ---------------------------------
-			// 1  : 현재 페이지 번호
-			// 5  : 전체 페이지 번호
-			// 85 : 전체 강좌 갯수
-			// 61 : 접수가능 갯수
-			// 0  : 온라인마감 갯수
-			// 24 : 접수마감 갯수
-			pageInfoParts := strings.Split(rawPageInfo, "|")
-			if len(pageInfoParts) != 6 {
-				return fmt.Errorf("%s 문화센터 강좌의 페이지 속성 구조가 예상과 일치하지 않아 전체 페이지 수를 파악할 수 없습니다 (추출된 원본 데이터: '%s')", l.name, rawPageInfo)
-			}
-
-			totalPages, err := strconv.Atoi(pageInfoParts[1])
-			if err != nil {
-				return fmt.Errorf("%s 문화센터 강좌의 전체 페이지 수(문자열: '%s')를 정수형 데이터로 변환하는 데 실패했습니다: %w", l.name, pageInfoParts[1], err)
-			}
-
-			// [2단계] 점포 내 페이지 단위 병렬 스크래핑 환경 구성
-			// 단일 점포에 대한 과도한 동시 요청을 제한하기 위해 최대 10페이지만 동시에 수집합니다.
-			pageGroup, pageCtx := errgroup.WithContext(storeCtx)
-			pageGroup.SetLimit(10)
-
-			for page := 1; page <= totalPages; page++ {
-				// 취소된 컨텍스트에 대해 불필요한 고루틴 스케줄링이 발생하지 않도록 조기 차단합니다.
-				if err := pageCtx.Err(); err != nil {
-					break
+			storeGroup.Go(func() error {
+				// [사전 단계] 페이지네이션 메타데이터 확보
+				// 첫 번째 페이지를 우선 요청하여 수집해야 할 전체 페이지 수를 파악합니다.
+				_, doc, err := l.fetchSearchPage(storeCtx, 1, storeCode, termCode)
+				if err != nil {
+					return fmt.Errorf("%s 문화센터의 강좌 페이지 수 파악을 위한 초기 정보 조회에 실패했습니다 (점포 코드: %s, 학기 코드: %s): %w", l.name, storeCode, termCode, err)
 				}
 
-				// 루프 변수 클로저 캡처 방지 (Go 1.22 이전 버전 구문 호환 보장)
-				page := page
+				// 페이지 정보는 마지막 <tr> 요소의 'pageinfo' 속성에서 추출합니다.
+				rawPageInfo, exists := doc.Find("tr:last-child").Attr("pageinfo")
+				if !exists {
+					return fmt.Errorf("%s 문화센터 강좌 목록에서 전체 페이지 수를 산정하기 위한 메타데이터 속성('pageinfo')을 찾을 수 없습니다", l.name)
+				}
 
-				pageGroup.Go(func() error {
-					searchURL, doc, err := l.fetchSearchPage(pageCtx, page, storeCode)
-					if err != nil {
-						return fmt.Errorf("%s 문화센터 강좌 목록 페이지 로드에 실패했습니다 (점포명: '%s', 대상 페이지: %d): %w", l.name, storeName, page, err)
+				// ---------------------------------
+				// pageinfo 값 형식 : 1|5|85|61|0|24
+				// ---------------------------------
+				// 1  : 현재 페이지 번호
+				// 5  : 전체 페이지 번호
+				// 85 : 전체 강좌 갯수
+				// 61 : 접수가능 갯수
+				// 0  : 온라인마감 갯수
+				// 24 : 접수마감 갯수
+				pageInfoParts := strings.Split(rawPageInfo, "|")
+				if len(pageInfoParts) != 6 {
+					return fmt.Errorf("%s 문화센터 강좌의 페이지 속성 구조가 예상과 일치하지 않아 전체 페이지 수를 파악할 수 없습니다 (추출된 원본 데이터: '%s')", l.name, rawPageInfo)
+				}
+
+				totalPages, err := strconv.Atoi(pageInfoParts[1])
+				if err != nil {
+					return fmt.Errorf("%s 문화센터 강좌의 전체 페이지 수(문자열: '%s')를 정수형 데이터로 변환하는 데 실패했습니다: %w", l.name, pageInfoParts[1], err)
+				}
+
+				// [2단계] 점포 내 페이지 단위 병렬 스크래핑 환경 구성
+				// 단일 점포에 대한 과도한 동시 요청을 제한하기 위해 최대 10페이지만 동시에 수집합니다.
+				pageGroup, pageCtx := errgroup.WithContext(storeCtx)
+				pageGroup.SetLimit(10)
+
+				for page := 1; page <= totalPages; page++ {
+					// 취소된 컨텍스트에 대해 불필요한 고루틴 스케줄링이 발생하지 않도록 조기 차단합니다.
+					if err := pageCtx.Err(); err != nil {
+						break
 					}
 
-					var extractErr error // goquery.Each() 내부에서 발생하는 에러를 담아두기 위한 변수입니다.
-					var pageLectures []domain.Lecture
+					// 루프 변수 클로저 캡처 방지 (Go 1.22 이전 버전 구문 호환 보장)
+					page := page
 
-					sel := doc.Find("tr")
-					sel.Each(func(i int, s *goquery.Selection) {
-						if extractErr != nil {
-							return // 선행된 요소 파싱에서 에러가 발생한 경우, 후속 DOM 순회를 즉시 중단합니다.
-						}
-
-						lecture, err := l.extractLecture(pageCtx, s, storeCode, storeName, searchURL)
+					pageGroup.Go(func() error {
+						searchURL, doc, err := l.fetchSearchPage(pageCtx, page, storeCode, termCode)
 						if err != nil {
-							extractErr = fmt.Errorf("%s 문화센터 개별 강좌 데이터 정보 파싱 중 오류가 발생했습니다 (점포명: '%s', 대상 페이지: %d): %w", l.name, storeName, page, err)
-							return
+							return fmt.Errorf("%s 문화센터 강좌 목록 페이지 로드에 실패했습니다 (점포명: '%s', 학기 코드: '%s', 대상 페이지: %d): %w", l.name, storeName, termCode, page, err)
 						}
 
-						if lecture != nil {
-							pageLectures = append(pageLectures, *lecture)
+						var extractErr error // goquery.Each() 내부에서 발생하는 에러를 담아두기 위한 변수입니다.
+						var pageLectures []domain.Lecture
+
+						sel := doc.Find("tr")
+						sel.Each(func(i int, s *goquery.Selection) {
+							if extractErr != nil {
+								return // 선행된 요소 파싱에서 에러가 발생한 경우, 후속 DOM 순회를 즉시 중단합니다.
+							}
+
+							lecture, err := l.extractLecture(pageCtx, s, storeCode, storeName, termCode, searchURL)
+							if err != nil {
+								extractErr = fmt.Errorf("%s 문화센터 개별 강좌 데이터 정보 파싱 중 오류가 발생했습니다 (점포명: '%s', 학기 코드: '%s', 대상 페이지: %d): %w", l.name, storeName, termCode, page, err)
+								return
+							}
+
+							if lecture != nil {
+								pageLectures = append(pageLectures, *lecture)
+							}
+						})
+
+						if extractErr != nil {
+							return extractErr // 발생한 에러를 반환하여, 함께 실행 중인 다른 페이지들의 수집 작업도 안전하게 취소시킵니다.
 						}
+
+						// 현재 페이지에서 파싱한 강좌들을 전체 공유 목록에 안전하게 병합합니다.
+						// 성능 병목을 방지하기 위해 강좌 낱개가 아닌 페이지 단위로 모아서 한 번에 추가합니다.
+						if len(pageLectures) > 0 {
+							mu.Lock()
+							lectures = append(lectures, pageLectures...)
+							mu.Unlock()
+						}
+
+						return nil
 					})
+				}
 
-					if extractErr != nil {
-						return extractErr // 발생한 에러를 반환하여, 함께 실행 중인 다른 페이지들의 수집 작업도 안전하게 취소시킵니다.
-					}
+				// 현재 학기·점포의 모든 페이지 스크래핑 작업이 완료될 때까지 대기합니다.
+				if err := pageGroup.Wait(); err != nil {
+					return err
+				}
 
-					// 현재 페이지에서 파싱한 강좌들을 전체 공유 목록에 안전하게 병합합니다.
-					// 성능 병목을 방지하기 위해 강좌 낱개가 아닌 페이지 단위로 모아서 한 번에 추가합니다.
-					if len(pageLectures) > 0 {
-						mu.Lock()
-						lectures = append(lectures, pageLectures...)
-						mu.Unlock()
-					}
-
-					return nil
-				})
-			}
-
-			// 현재 점포의 모든 페이지 스크래핑 작업이 완료될 때까지 대기합니다.
-			if err := pageGroup.Wait(); err != nil {
-				return err
-			}
-
-			return nil
-		})
+				return nil
+			})
+		}
 	}
 
-	// 모든 점포의 스크래핑 작업이 완료될 때까지 대기합니다. 이 중 하나라도 실패하면 해당 에러를 반환합니다.
+	// 모든 학기·점포의 스크래핑 작업이 완료될 때까지 대기합니다. 이 중 하나라도 실패하면 해당 에러를 반환합니다.
 	if err := storeGroup.Wait(); err != nil {
 		return nil, err
 	}
@@ -358,20 +436,20 @@ func (l *Lottemart) Scrape(ctx context.Context) ([]domain.Lecture, error) {
 	return lectures, nil
 }
 
-// fetchSearchPage 롯데마트 강좌 검색 API를 호출하여 특정 페이지의 강좌 목록 데이터를 가져옵니다.
+// fetchSearchPage 롯데마트 강좌 검색 API를 호출하여 특정 학기·점포·페이지의 강좌 목록 데이터를 가져옵니다.
 //
 // 반환값:
 //   - string: 요청에 사용된 검색 URL
 //   - *goquery.Document: 파싱된 HTML DOM
 //   - error: HTTP 요청 생성 또는 데이터 수신 중 발생한 오류
-func (l *Lottemart) fetchSearchPage(ctx context.Context, page int, storeCode string) (string, *goquery.Document, error) {
+func (l *Lottemart) fetchSearchPage(ctx context.Context, page int, storeCode, termCode string) (string, *goquery.Document, error) {
 	searchURL := fmt.Sprintf("%s/cu/gus/course/courseinfo/searchList.do", l.cultureBaseURL)
 
 	// 조회할 페이지 번호, 점포 코드, 학기 코드 등 검색 결과에 직접적인 영향을 미치는 핵심 매개변수를 설정합니다.
 	form := url.Values{}
 	form.Set("currPageNo", strconv.Itoa(page))
 	form.Set("search_str_cd", storeCode)
-	form.Set("search_term_cd", l.searchTermCode)
+	form.Set("search_term_cd", termCode)
 	form.Set("is_category_open", "Y")
 
 	// API 명세 준수를 위해 현재 사용하지 않는 선택적 필터 매개변수들을 빈 값으로 명시적으로 포함시킵니다.
@@ -428,7 +506,7 @@ func (l *Lottemart) fetchSearchPage(ctx context.Context, page int, storeCode str
 }
 
 // extractLecture 강좌 목록 페이지의 개별 강좌 DOM 요소(s)를 파싱하여 domain.Lecture 구조체로 변환하여 반환합니다.
-func (l *Lottemart) extractLecture(ctx context.Context, s *goquery.Selection, storeCode, storeName, searchURL string) (*domain.Lecture, error) {
+func (l *Lottemart) extractLecture(ctx context.Context, s *goquery.Selection, storeCode, storeName, termCode, searchURL string) (*domain.Lecture, error) {
 	// ------------------------------------------------------------------
 	// 1단계: 원시 데이터 파싱 (Raw Data Parsing)
 	// ------------------------------------------------------------------
@@ -567,12 +645,12 @@ func (l *Lottemart) extractLecture(ctx context.Context, s *goquery.Selection, st
 		Price:          price,
 		SessionCount:   sessionCount,
 		Status:         receptionStatus,
-		DetailPageURL:  l.buildDetailPageURL(lectureCode, storeCode),
+		DetailPageURL:  l.buildDetailPageURL(lectureCode, storeCode, termCode),
 		ScrapeExcluded: false,
 	}, nil
 }
 
-// buildDetailPageURL 강좌 고유 식별자와 점포 코드를 받아 해당 강좌의 상세 페이지 URL을 조립하여 반환합니다.
-func (l *Lottemart) buildDetailPageURL(lectureCode, storeCode string) string {
-	return fmt.Sprintf("%s/cu/gus/course/courseinfo/courseview.do?cls_cd=%s&is_category_open=N&search_term_cd=%s&search_str_cd=%s", l.cultureBaseURL, lectureCode, l.searchTermCode, storeCode)
+// buildDetailPageURL 강좌 고유 식별자, 점포 코드, 학기 코드를 받아 해당 강좌의 상세 페이지 URL을 조립하여 반환합니다.
+func (l *Lottemart) buildDetailPageURL(lectureCode, storeCode, termCode string) string {
+	return fmt.Sprintf("%s/cu/gus/course/courseinfo/courseview.do?cls_cd=%s&is_category_open=N&search_term_cd=%s&search_str_cd=%s", l.cultureBaseURL, lectureCode, termCode, storeCode)
 }

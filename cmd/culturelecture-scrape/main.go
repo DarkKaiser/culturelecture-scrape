@@ -86,29 +86,31 @@ func run(args []string, mockScrapers ...scraper.Scraper) error {
 	studentAge := cfg.Student.CalculateAge(now)
 	studentMonths := cfg.Student.CalculateMonths(now)
 
-	log.Printf("▶ %s년 %s 문화센터 강좌를 수집합니다.", searchYear, searchSeason)
-	log.Printf("▶ 문화센터 강좌 수강자는 %d세(%d개월) 아이입니다.", studentAge, studentMonths)
-
-	// 공백만으로 이루어진 값은 유효하지 않으므로, 빈 값으로 판정되는 경우 즉시 에러를 반환합니다.
-	if searchYear == "" || searchSeason == "" {
-		return fmt.Errorf("검증 오류: 검색연도 및 검색시즌은 공백으로만 구성될 수 없습니다")
-	}
-
-	// 일부 API는 검색시즌을 한글이 아닌 숫자 코드로 요구합니다.(봄:1, 여름:2, 가을:3, 겨울:4)
-	// 설정 파일에는 사람이 읽기 쉬운 한글로 입력받고, 여기서 각 API가 요구하는 숫자 코드로 변환합니다.
+	// 검색연도와 검색시즌이 둘 다 비어 있으면 자동 감지 모드로 동작하며,
+	// 둘 다 입력된 경우에만 지정된 학기의 숫자 코드(봄:1, 여름:2, 가을:3, 겨울:4)로 변환합니다.
 	var searchSeasonCode string
-	switch searchSeason {
-	case "봄":
-		searchSeasonCode = "1"
-	case "여름":
-		searchSeasonCode = "2"
-	case "가을":
-		searchSeasonCode = "3"
-	case "겨울":
-		searchSeasonCode = "4"
+	switch {
+	case searchYear == "" && searchSeason == "":
+		log.Printf("▶ 현재 모집 중인 학기의 문화센터 강좌를 자동으로 수집합니다.")
+	case searchYear == "" || searchSeason == "":
+		return fmt.Errorf("검증 오류: 검색연도와 검색시즌은 둘 다 입력하거나, 자동 감지를 위해 둘 다 비워야 합니다")
 	default:
-		return fmt.Errorf("검증 오류: 유효하지 않은 검색시즌입니다. 허용되는 값: 봄, 여름, 가을, 겨울 (입력값: %q)", searchSeason)
+		log.Printf("▶ %s년 %s 문화센터 강좌를 수집합니다.", searchYear, searchSeason)
+		switch searchSeason {
+		case "봄":
+			searchSeasonCode = "1"
+		case "여름":
+			searchSeasonCode = "2"
+		case "가을":
+			searchSeasonCode = "3"
+		case "겨울":
+			searchSeasonCode = "4"
+		default:
+			return fmt.Errorf("검증 오류: 유효하지 않은 검색시즌입니다. 허용되는 값: 봄, 여름, 가을, 겨울 (입력값: %q)", searchSeason)
+		}
 	}
+
+	log.Printf("▶ 문화센터 강좌 수강자는 %d세(%d개월) 아이입니다.", studentAge, studentMonths)
 
 	// 이마트 문화센터 API는 AWS AppSync 기반으로, 모든 요청에 api-key 토큰이 필요합니다.
 	// 유효 기간이 있어 토큰이 만료되면 설정 파일의 providers.emart.api_key 값을 새 토큰으로 갱신해야 합니다.
