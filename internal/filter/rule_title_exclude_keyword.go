@@ -26,6 +26,11 @@ func NewTitleExcludeKeywordRule() *TitleExcludeKeywordRule {
 	}
 }
 
+// Name 필터링 사유별 집계 로그에 표시할 규칙 명칭을 반환합니다.
+func (r *TitleExcludeKeywordRule) Name() string {
+	return "제외키워드"
+}
+
 // IsExcluded 강좌명에 제외할 키워드가 포함되어 있는지 검사합니다.
 // 등록된 키워드 중 하나라도 제목에 포함되어 있으면 필터링 대상으로 판단합니다.
 func (r *TitleExcludeKeywordRule) IsExcluded(lecture *domain.Lecture) bool {

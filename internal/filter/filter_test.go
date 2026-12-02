@@ -1,6 +1,9 @@
 package filter
 
 import (
+	"bytes"
+	"log"
+	"strings"
 	"testing"
 
 	"github.com/darkkaiser/culturelecture-scrape/internal/domain"
@@ -45,8 +48,20 @@ func TestFilter(t *testing.T) {
 		},
 	}
 
+	// 로그 출력을 캡처하여 사유별 집계 로그를 함께 검증합니다.
+	var logBuf bytes.Buffer
+	origOut := log.Writer()
+	log.SetOutput(&logBuf)
+	t.Cleanup(func() { log.SetOutput(origOut) })
+
 	// 필터 함수 수행
 	Filter(lectures, studentMonths, studentAge, holidays)
+
+	// 사유별 집계 로그 검증
+	wantSummary := "▶ 필터링 제외 사유별 집계: 사전제외 1건, 접수마감 1건, 평일주간 1건, 제외키워드 1건, 연령제한 1건"
+	if !strings.Contains(logBuf.String(), wantSummary) {
+		t.Errorf("사유별 집계 로그 불일치\nwant contains: %q\ngot:\n%s", wantSummary, logBuf.String())
+	}
 
 	// ------------------------------------------------------------------
 	// 결과 어설션(검증)

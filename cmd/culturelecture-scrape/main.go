@@ -32,11 +32,13 @@ func run(args []string, mockScrapers ...scraper.Scraper) error {
 	// 1단계: 실행 인자 파싱 및 설정 파일 로드
 	// ------------------------------------------------------------------
 
-	// -config 플래그로 설정 파일의 경로를 직접 지정할 수 있으며, 생략 시에는
-	// 실행 파일과 같은 위치에 있는 culturelecture-scrape.yaml 파일을 자동으로 사용합니다.
+	// -config / -template 플래그로 설정 파일 및 엑셀 템플릿 파일의 경로를 직접 지정할 수 있으며,
+	// 생략 시에는 현재 작업 디렉터리의 culturelecture-scrape.yaml 및 culturelecture-scrape.template.xlsx를 자동으로 사용합니다.
 	var configPath string
+	var templatePath string
 	fs := flag.NewFlagSet("culturelecture-scrape", flag.ContinueOnError)
 	fs.StringVar(&configPath, "config", "culturelecture-scrape.yaml", "설정 파일 경로")
+	fs.StringVar(&templatePath, "template", "culturelecture-scrape.template.xlsx", "엑셀 출력 템플릿 파일 경로")
 	if err := fs.Parse(args); err != nil {
 		return fmt.Errorf("애플리케이션 실행 매개변수를 해석하는 과정에서 오류가 발생했습니다: %w", err)
 	}
@@ -46,6 +48,16 @@ func run(args []string, mockScrapers ...scraper.Scraper) error {
 	cfg, err := config.Load(configPath)
 	if err != nil {
 		return fmt.Errorf("애플리케이션 설정 초기화 중 치명적인 오류가 발생했습니다: %v", err)
+	}
+
+	// 엑셀 출력에 사용할 템플릿 파일이 존재하는지 수집 시작 전에 미리 검증합니다. (Fast-Fail)
+	// 강좌 수집에는 시간이 소요되므로, 템플릿 파일이 없거나 경로가 잘못된 경우 불필요한 수집을 방지합니다.
+	templateInfo, err := os.Stat(templatePath)
+	if err != nil {
+		return fmt.Errorf("템플릿 검증 오류: 지정된 경로(%s)에서 엑셀 템플릿 파일을 찾을 수 없습니다. 상세 오류: %w", templatePath, err)
+	}
+	if templateInfo.IsDir() {
+		return fmt.Errorf("템플릿 검증 오류: 지정된 엑셀 템플릿 경로(%s)가 파일이 아닌 디렉터리입니다", templatePath)
 	}
 
 	// 프로그램 시작 시 버전 정보와 제작자 정보를 출력합니다.
@@ -74,29 +86,31 @@ func run(args []string, mockScrapers ...scraper.Scraper) error {
 	studentAge := cfg.Student.CalculateAge(now)
 	studentMonths := cfg.Student.CalculateMonths(now)
 
-	log.Printf("▶ %s년 %s 문화센터 강좌를 수집합니다.", searchYear, searchSeason)
-	log.Printf("▶ 문화센터 강좌 수강자는 %d세(%d개월) 아이입니다.", studentAge, studentMonths)
-
-	// 공백만으로 이루어진 값은 유효하지 않으므로, 빈 값으로 판정되는 경우 즉시 에러를 반환합니다.
-	if searchYear == "" || searchSeason == "" {
-		return fmt.Errorf("검증 오류: 검색연도 및 검색시즌은 공백으로만 구성될 수 없습니다")
-	}
-
-	// 일부 API는 검색시즌을 한글이 아닌 숫자 코드로 요구합니다.(봄:1, 여름:2, 가을:3, 겨울:4)
-	// 설정 파일에는 사람이 읽기 쉬운 한글로 입력받고, 여기서 각 API가 요구하는 숫자 코드로 변환합니다.
+	// 검색연도와 검색시즌이 둘 다 비어 있으면 자동 감지 모드로 동작하며,
+	// 둘 다 입력된 경우에만 지정된 학기의 숫자 코드(봄:1, 여름:2, 가을:3, 겨울:4)로 변환합니다.
 	var searchSeasonCode string
-	switch searchSeason {
-	case "봄":
-		searchSeasonCode = "1"
-	case "여름":
-		searchSeasonCode = "2"
-	case "가을":
-		searchSeasonCode = "3"
-	case "겨울":
-		searchSeasonCode = "4"
+	switch {
+	case searchYear == "" && searchSeason == "":
+		log.Printf("▶ 현재 모집 중인 학기의 문화센터 강좌를 자동으로 수집합니다.")
+	case searchYear == "" || searchSeason == "":
+		return fmt.Errorf("검증 오류: 검색연도와 검색시즌은 둘 다 입력하거나, 자동 감지를 위해 둘 다 비워야 합니다")
 	default:
-		return fmt.Errorf("검증 오류: 유효하지 않은 검색시즌입니다. 허용되는 값: 봄, 여름, 가을, 겨울 (입력값: %q)", searchSeason)
+		log.Printf("▶ %s년 %s 문화센터 강좌를 수집합니다.", searchYear, searchSeason)
+		switch searchSeason {
+		case "봄":
+			searchSeasonCode = "1"
+		case "여름":
+			searchSeasonCode = "2"
+		case "가을":
+			searchSeasonCode = "3"
+		case "겨울":
+			searchSeasonCode = "4"
+		default:
+			return fmt.Errorf("검증 오류: 유효하지 않은 검색시즌입니다. 허용되는 값: 봄, 여름, 가을, 겨울 (입력값: %q)", searchSeason)
+		}
 	}
+
+	log.Printf("▶ 문화센터 강좌 수강자는 %d세(%d개월) 아이입니다.", studentAge, studentMonths)
 
 	// 이마트 문화센터 API는 AWS AppSync 기반으로, 모든 요청에 api-key 토큰이 필요합니다.
 	// 유효 기간이 있어 토큰이 만료되면 설정 파일의 providers.emart.api_key 값을 새 토큰으로 갱신해야 합니다.
@@ -162,19 +176,19 @@ func run(args []string, mockScrapers ...scraper.Scraper) error {
 	// ------------------------------------------------------------------
 
 	// 수집된 전체 강좌 중 설정 파일에 정의된 조건(나이 제한, 요일/시간, 마감, 키워드 등)에 부합하지 않는 강좌를 걸러냅니다.
-	// 실제로 목록에서 삭제하는 것이 아니라, 각 강좌의 ScrapeExcluded 필드를 true로 표시하며, CSV 내보내기 단계에서 이 필드를 보고 제외합니다.
+	// 실제로 목록에서 삭제하는 것이 아니라, 각 강좌의 ScrapeExcluded 필드를 true로 표시하며, 엑셀 내보내기 단계에서 이 필드를 보고 제외합니다.
 	filter.Filter(lectures, studentMonths, studentAge, cfg.Holidays)
 
 	// ------------------------------------------------------------------
-	// 6단계: CSV 파일로 저장
+	// 6단계: 엑셀 파일로 저장
 	// ------------------------------------------------------------------
 
-	filename := fmt.Sprintf("culturelecture-scrape-%d%02d%02d%02d%02d%02d.csv", now.Year(), now.Month(), now.Day(), now.Hour(), now.Minute(), now.Second())
+	filename := fmt.Sprintf("culturelecture-scrape-%d%02d%02d%02d%02d%02d.xlsx", now.Year(), now.Month(), now.Day(), now.Hour(), now.Minute(), now.Second())
 
-	csvWriter := exporter.NewCSV(filename)
-	err = csvWriter.Export(lectures)
+	excelWriter := exporter.NewExcel(templatePath, filename)
+	err = excelWriter.Export(lectures)
 	if err != nil {
-		return fmt.Errorf("저장 오류: 수집된 강좌 데이터를 CSV 파일로 내보내는 데 실패하였습니다. 상세 오류: %v", err)
+		return fmt.Errorf("저장 오류: 수집된 강좌 데이터를 엑셀 파일로 내보내는 데 실패하였습니다. 상세 오류: %v", err)
 	}
 
 	return nil

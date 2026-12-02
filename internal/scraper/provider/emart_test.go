@@ -37,7 +37,7 @@ func TestNewEmart(t *testing.T) {
 		wantErr    bool
 	}{
 		{
-			name: "성공 - 정상적인 생성",
+			name: "성공 - 정상적인 생성 (수동 연도 지정)",
 			criteria: scraper.SearchCriteria{
 				SearchYear: "2024",
 			},
@@ -45,12 +45,10 @@ func TestNewEmart(t *testing.T) {
 			wantErr: false,
 		},
 		{
-			name: "실패 - 검색 연도 누락",
-			criteria: scraper.SearchCriteria{
-				SearchYear: "  ", // 공백만 있는 경우
-			},
-			apiKey:  "dummy-key",
-			wantErr: true,
+			name:     "성공 - 자동 감지 모드 (연도·시즌 생략)",
+			criteria: scraper.SearchCriteria{},
+			apiKey:   "dummy-key",
+			wantErr:  false,
 		},
 	}
 
@@ -535,19 +533,111 @@ func TestEmart_Scrape(t *testing.T) {
 	}
 }
 
+func TestEmart_Scrape_ZeroTotalAndGraphQLErrors(t *testing.T) {
+	t.Run("성공 - 한 점포가 0건이어도 중단하지 않고 다른 점포 강좌를 정상 수집", func(t *testing.T) {
+		ts, e := setupEmartMockServer(func(w http.ResponseWriter, r *http.Request) {
+			w.Header().Set("Content-Type", "application/json; charset=utf-8")
+			w.WriteHeader(http.StatusOK)
+
+			bodyBytes, _ := io.ReadAll(r.Body)
+			var payload emGraphQLRequest
+			_ = json.Unmarshal(bodyBytes, &payload)
+
+			vars := payload.Variables.(map[string]any)
+			filterData := vars["filterData"].([]any)
+			storeFilter := filterData[0].(map[string]any)
+			storeCodes := storeFilter["data"].([]any)
+			storeCode := storeCodes[0].(string)
+
+			if storeCode == "560" {
+				// 여수점: 정상적인 0건 응답
+				w.Write([]byte(`{"data":{"getClassByFiltering":{"total":0,"data":[]}}}`))
+				return
+			}
+
+			// 순천점: 정상적인 1건 응답
+			w.Write([]byte(`{
+				"data": {
+					"getClassByFiltering": {
+						"total": 1,
+						"data": [{
+							"classTitle": "순천 강좌",
+							"classId": "SC1",
+							"classStatus": "접수중",
+							"classDay": ["토"],
+							"classTime": {"startTime": "1100", "endTime": "1200"},
+							"classTimes": 1,
+							"classFee": 5000,
+							"classDateInfo": {"classStartDate": "20261205"}
+						}]
+					}
+				}
+			}`))
+		})
+		defer ts.Close()
+
+		e.stores = map[string]string{"560": "여수", "900": "순천"}
+		e.lectureGroups = map[string]string{"402": "With Mom"}
+
+		lectures, err := e.Scrape(context.Background())
+		if err != nil {
+			t.Fatalf("특정 점포 0건 시 Scrape()는 에러를 반환하면 안 됩니다: %v", err)
+		}
+		if len(lectures) != 1 || lectures[0].Title != "순천 강좌" {
+			t.Errorf("수집 결과 불일치: got=%+v", lectures)
+		}
+	})
+
+	t.Run("실패 - GraphQL 응답 스키마(getClassByFiltering) 누락 감지", func(t *testing.T) {
+		ts, e := setupEmartMockServer(func(w http.ResponseWriter, r *http.Request) {
+			w.Header().Set("Content-Type", "application/json; charset=utf-8")
+			w.WriteHeader(http.StatusOK)
+			w.Write([]byte(`{"data":{}}`))
+		})
+		defer ts.Close()
+
+		e.stores = map[string]string{"560": "여수"}
+		e.lectureGroups = map[string]string{"402": "With Mom"}
+
+		if _, err := e.Scrape(context.Background()); err == nil {
+			t.Fatal("getClassByFiltering 필드 누락 시 에러를 반환해야 합니다")
+		}
+	})
+
+	t.Run("실패 - HTTP 200 내 GraphQL errors 배열 반환 감지", func(t *testing.T) {
+		ts, e := setupEmartMockServer(func(w http.ResponseWriter, r *http.Request) {
+			w.Header().Set("Content-Type", "application/json; charset=utf-8")
+			w.WriteHeader(http.StatusOK)
+			w.Write([]byte(`{"errors":[{"message":"UnauthorizedException: invalid api key"}]}`))
+		})
+		defer ts.Close()
+
+		e.stores = map[string]string{"560": "여수"}
+		e.lectureGroups = map[string]string{"402": "With Mom"}
+
+		if _, err := e.Scrape(context.Background()); err == nil {
+			t.Fatal("GraphQL errors 응답 시 에러를 반환해야 합니다")
+		}
+	})
+}
+
 func TestEmart_extractLecture(t *testing.T) {
 	e, _ := NewEmart(scraper.SearchCriteria{SearchYear: "2024", SearchSeasonCode: "1"}, "dummy")
-	storeName := "테스트 점포"
+	storeName := "여수"
 
 	tests := []struct {
-		name        string
-		lectureData emLectureAPIData
-		wantTitle   string
-		wantStatus  domain.ReceptionStatus
-		wantErr     bool
+		name             string
+		lectureData      emLectureAPIData
+		wantStoreName    string
+		wantCategory     string
+		wantTitle        string
+		wantPrice        string
+		wantSessionCount string
+		wantStatus       domain.ReceptionStatus
+		wantErr          bool
 	}{
 		{
-			name: "성공 - 완벽한 데이터 파싱 (접수 가능)",
+			name: "성공 - 완벽한 데이터 파싱 (접수 가능, 포맷 통일 및 SubCategory 반영)",
 			lectureData: emLectureAPIData{
 				ClassTitle:  "어린이 수영",
 				ClassID:     "12345",
@@ -557,6 +647,12 @@ func TestEmart_extractLecture(t *testing.T) {
 					StartTime string "json:\"startTime\""
 					EndTime   string "json:\"endTime\""
 				}{"1400", "1500"},
+				SubCategory: struct {
+					MainCategoryOrder int    `json:"mainCategoryOrder"`
+					SubCategoryOrder  int    `json:"subCategoryOrder"`
+					CategoryCode      string `json:"categoryCode"`
+					CategoryName      string `json:"categoryName"`
+				}{CategoryName: "Kids & Children"},
 				ClassTimes: 4,
 				ClassFee:   40000,
 				ClassDateInfo: struct {
@@ -569,12 +665,16 @@ func TestEmart_extractLecture(t *testing.T) {
 					ClassCancelEndDate     string "json:\"classCancelEndDate\""
 				}{ClassStartDate: "20230901"},
 			},
-			wantTitle:  "어린이 수영",
-			wantStatus: domain.ReceptionStatusPossible,
-			wantErr:    false,
+			wantStoreName:    "이마트 여수점",
+			wantCategory:     "Kids & Children",
+			wantTitle:        "어린이 수영",
+			wantPrice:        "40,000원",
+			wantSessionCount: "4회",
+			wantStatus:       domain.ReceptionStatusPossible,
+			wantErr:          false,
 		},
 		{
-			name: "성공 - 접수 대기 및 정원 마감 매핑",
+			name: "성공 - 접수 대기 및 MainCategory 폴백·무료 수강료 포맷",
 			lectureData: emLectureAPIData{
 				ClassTitle:  "오감놀이",
 				ClassID:     "67890",
@@ -584,7 +684,14 @@ func TestEmart_extractLecture(t *testing.T) {
 					StartTime string "json:\"startTime\""
 					EndTime   string "json:\"endTime\""
 				}{"1000", "1100"},
+				MainCategory: struct {
+					MainCategoryOrder int    `json:"mainCategoryOrder"`
+					SubCategoryOrder  int    `json:"subCategoryOrder"`
+					CategoryCode      string `json:"categoryCode"`
+					CategoryName      string `json:"categoryName"`
+				}{CategoryName: "With Mom"},
 				ClassTimes: 1,
+				ClassFee:   0,
 				ClassDateInfo: struct {
 					ClassStartDate         string "json:\"classStartDate\""
 					ClassEndDate           string "json:\"classEndDate\""
@@ -595,9 +702,13 @@ func TestEmart_extractLecture(t *testing.T) {
 					ClassCancelEndDate     string "json:\"classCancelEndDate\""
 				}{ClassStartDate: "20231001"},
 			},
-			wantTitle:  "오감놀이",
-			wantStatus: domain.ReceptionStatusStandBy,
-			wantErr:    false,
+			wantStoreName:    "이마트 여수점",
+			wantCategory:     "With Mom",
+			wantTitle:        "오감놀이",
+			wantPrice:        "0원",
+			wantSessionCount: "1회",
+			wantStatus:       domain.ReceptionStatusStandBy,
+			wantErr:          false,
 		},
 		{
 			name: "실패 - 필수 식별자(강좌명) 누락",
@@ -680,13 +791,46 @@ func TestEmart_extractLecture(t *testing.T) {
 			}
 
 			if !tt.wantErr && lecture != nil {
+				if lecture.StoreName != tt.wantStoreName {
+					t.Errorf("StoreName 불일치: 기대 = %s, 실제 = %s", tt.wantStoreName, lecture.StoreName)
+				}
+				if lecture.Category != tt.wantCategory {
+					t.Errorf("Category 불일치: 기대 = %s, 실제 = %s", tt.wantCategory, lecture.Category)
+				}
 				if lecture.Title != tt.wantTitle {
 					t.Errorf("Title 불일치: 기대 = %s, 실제 = %s", tt.wantTitle, lecture.Title)
+				}
+				if lecture.Price != tt.wantPrice {
+					t.Errorf("Price 불일치: 기대 = %s, 실제 = %s", tt.wantPrice, lecture.Price)
+				}
+				if lecture.SessionCount != tt.wantSessionCount {
+					t.Errorf("SessionCount 불일치: 기대 = %s, 실제 = %s", tt.wantSessionCount, lecture.SessionCount)
 				}
 				if lecture.Status != tt.wantStatus {
 					t.Errorf("Status 불일치: 기대 = %d, 실제 = %d", tt.wantStatus, lecture.Status)
 				}
 			}
 		})
+	}
+}
+
+func TestFormatKRW(t *testing.T) {
+	tests := []struct {
+		amount int
+		want   string
+	}{
+		{0, "0원"},
+		{500, "500원"},
+		{1000, "1,000원"},
+		{5500, "5,500원"},
+		{128400, "128,400원"},
+		{1000000, "1,000,000원"},
+		{-3000, "-3,000원"},
+	}
+
+	for _, tt := range tests {
+		if got := formatKRW(tt.amount); got != tt.want {
+			t.Errorf("formatKRW(%d) = %q, want %q", tt.amount, got, tt.want)
+		}
 	}
 }

@@ -1,6 +1,7 @@
 package filter
 
 import (
+	"fmt"
 	"math"
 	"testing"
 	"time"
@@ -34,6 +35,9 @@ func TestExtractAgeRange(t *testing.T) {
 		{"Group2_Year_Range_Tilde", "어린이 수영 (5~10세)", ageUnitYear, 5, 10, false},
 		{"Group2_Year_Range_Hyphen", "종이접기 (3세-7세)", ageUnitYear, 3, 7, false},
 		{"Group2_Month_Range", "촉감 놀이 (6~24개월)", ageUnitMonth, 6, 24, false},
+		{"Group2_Month_Range_BothSuffix_Tilde", "촉감 놀이 (6개월~24개월)", ageUnitMonth, 6, 24, false},
+		{"Group2_Month_Range_BothSuffix_Hyphen", "오감 발달 (12개월-36개월)", ageUnitMonth, 12, 36, false},
+		{"Group2_Month_Range_NoFalseMatchPartialSuffix", "6월~24개월 오매칭 방지", ageUnitUnknown, 0, math.MaxInt32, false},
 		{"Group2_Year_Range_Reverse", "순서가 바뀐 경우 (10~5세)", ageUnitYear, 5, 10, false},
 
 		// ------------------------------------------------------------------
@@ -164,6 +168,22 @@ func TestExtractAgeRange(t *testing.T) {
 			wantMaxAge: (currentYear - 2014 + 1) * 12,
 			wantErr:    false,
 		},
+		{
+			name:       "Fixed9_Month_To_Year4_Reverse",
+			title:      fmt.Sprintf("오감 놀이 (48개월~%d년생)", currentYear-2), // 3세(36개월) ~ 48개월
+			wantUnit:   ageUnitMonth,
+			wantMinAge: 36,
+			wantMaxAge: 48,
+			wantErr:    false,
+		},
+		{
+			name:       "Fixed10_Month_To_Year2_Reverse",
+			title:      fmt.Sprintf("오감 놀이 (48개월~%02d년생)", (currentYear-2)%100), // 3세(36개월) ~ 48개월
+			wantUnit:   ageUnitMonth,
+			wantMinAge: 36,
+			wantMaxAge: 48,
+			wantErr:    false,
+		},
 
 		// ------------------------------------------------------------------
 		// [고정 패턴 11, 12] 나이(세) ~ 출생연도 범위 (동적 계산)
@@ -182,6 +202,22 @@ func TestExtractAgeRange(t *testing.T) {
 			wantUnit:   ageUnitYear,
 			wantMinAge: 5,
 			wantMaxAge: currentYear - 2015 + 1,
+			wantErr:    false,
+		},
+		{
+			name:       "Fixed11_Year_To_Year4_Reverse",
+			title:      fmt.Sprintf("창의 미술 (10세~%d년생)", currentYear-4), // 5세 ~ 10세
+			wantUnit:   ageUnitYear,
+			wantMinAge: 5,
+			wantMaxAge: 10,
+			wantErr:    false,
+		},
+		{
+			name:       "Fixed12_Year_To_Year2_Reverse",
+			title:      fmt.Sprintf("창의 미술 (10세~%02d년생)", (currentYear-4)%100), // 5세 ~ 10세
+			wantUnit:   ageUnitYear,
+			wantMinAge: 5,
+			wantMaxAge: 10,
 			wantErr:    false,
 		},
 

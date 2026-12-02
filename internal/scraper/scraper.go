@@ -13,16 +13,22 @@ import (
 
 // SearchCriteria 사용자가 설정한 검색 조건(연도, 시즌)을 하나로 묶은 구조체입니다.
 // 이마트, 홈플러스, 롯데마트 스크래퍼가 모두 동일한 기준으로 강좌를 수집할 수 있도록 각 스크래퍼에 공통으로 전달됩니다.
+// 모든 필드가 비어 있으면 각 수집기는 현재 모집 중인 학기를 자동으로 감지하여 수집합니다.
 type SearchCriteria struct {
-	// SearchYear 수집 대상 연도를 나타냅니다. (예: "2025")
+	// SearchYear 수집 대상 연도를 나타냅니다. (예: "2025", 자동 감지 시 빈 문자열)
 	SearchYear string
 
-	// SearchSeason 수집 대상 시즌을 사람이 읽기 쉬운 한글 명칭으로 나타냅니다. (예: "봄", "여름", "가을", "겨울")
+	// SearchSeason 수집 대상 시즌을 사람이 읽기 쉬운 한글 명칭으로 나타냅니다. (예: "봄", "여름", "가을", "겨울", 자동 감지 시 빈 문자열)
 	SearchSeason string
 
 	// SearchSeasonCode 일부 API(예: 롯데마트)가 한글 대신 숫자 코드로 시즌을 요구하기 때문에
-	// SearchSeason을 숫자로 변환한 값입니다. (봄:1 / 여름:2 / 가을:3 / 겨울:4)
+	// SearchSeason을 숫자로 변환한 값입니다. (봄:1 / 여름:2 / 가을:3 / 겨울:4, 자동 감지 시 빈 문자열)
 	SearchSeasonCode string
+}
+
+// IsAuto 연도 및 시즌이 지정되지 않아 각 수집기가 현재 모집 중인 학기를 자동 감지해야 하는지 반환합니다.
+func (c SearchCriteria) IsAuto() bool {
+	return c.SearchYear == "" && c.SearchSeason == "" && c.SearchSeasonCode == ""
 }
 
 // Scraper 각 마트(이마트, 홈플러스, 롯데마트) 수집기가 공통으로 제공해야 할 기능들을 정의하는 인터페이스입니다.

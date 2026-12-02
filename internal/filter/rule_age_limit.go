@@ -63,13 +63,19 @@ var (
 
 // init 강좌명에서 연령 정보를 분석해내기 위한 다양한 정규식 패턴 세트들을 미리 구성해 둡니다.
 func init() {
-	// 연령을 파악하는 두 가지 기준 단위(나이, 개월 수)와 이를 강좌명에서 추출하기 위해 사용되는 텍스트(예: "세", "개월")를 매핑합니다.
-	unitSuffixes := map[ageUnit]string{
-		ageUnitYear:  "세",
-		ageUnitMonth: "개월",
+	// 연령을 파악하는 두 가지 기준 단위(나이, 개월 수)와 이를 강좌명에서 추출하기 위해 사용되는 텍스트(예: "세", "개월")를
+	// 결정적인 순서(슬라이스)로 정의하여 실행 시마다 패턴 우선순위가 바뀌는 비결정성을 방지합니다.
+	unitSuffixes := []struct {
+		unit   ageUnit
+		suffix string
+	}{
+		{unit: ageUnitYear, suffix: "세"},
+		{unit: ageUnitMonth, suffix: "개월"},
 	}
 
-	for unit, suffix := range unitSuffixes {
+	for _, item := range unitSuffixes {
+		unit, suffix := item.unit, item.suffix
+
 		// "N세/개월 이상", "N세/개월~성인" 등 하한만 있는 표기 형식의 패턴을 추가합니다.
 		for _, postfix := range []string{suffix + "이상", suffix + " 이상", suffix + "~성인", suffix + "~ 성인", suffix + "~누구나", suffix + "~ 누구나"} {
 			ageOverPatterns = append(ageOverPatterns, ageParsePattern{
@@ -79,10 +85,11 @@ func init() {
 			})
 		}
 
-		// "A세~B세", "A개월-B개월" 등 양쪽 경계값이 있는 범위 표기 형식의 패턴을 추가합니다.
+		// "A세~B세", "A개월~B개월", "A개월-B개월" 등 양쪽 경계값이 있는 범위 표기 형식의 패턴을 추가합니다.
+		// 다중 문자 접미사("개월")가 전체 단위로 선택 매칭되도록 문자 클래스([%s]?)가 아닌 비캡처 그룹((?:%s)?)을 사용합니다.
 		ageRangePatterns = append(ageRangePatterns, ageParsePattern{
 			unit:      unit,
-			regex:     regexp.MustCompile(fmt.Sprintf("[0-9]{1,2}[%s]?[~-]{1}[0-9]{1,2}%s", suffix, suffix)),
+			regex:     regexp.MustCompile(fmt.Sprintf("[0-9]{1,2}(?:%s)?[~-]{1}[0-9]{1,2}%s", suffix, suffix)),
 			stripText: suffix,
 		})
 
@@ -116,6 +123,70 @@ type ageLimitRange struct {
 	maxAge int     // 수강 가능한 최대 연령 (포함, math.MaxInt32 이면 상한 없음)
 }
 
+// keywordAgeLimits 정규식으로 파싱이 어려운 문자열 표기를 결정적인 우선순위로 매핑합니다.
+// 패키지 수준 슬라이스로 정의하여 매 호출 시 맵 재할당과 무작위 순회로 인한 비결정성을 방지합니다.
+var keywordAgeLimits = []struct {
+	keyword string
+	limit   ageLimitRange
+}{
+	{
+		keyword: "(초등~성인)",
+		limit: ageLimitRange{
+			unit:   ageUnitYear,
+			minAge: 8,             // 초등학교 1학년(만 7세, 한국식 8세)부터
+			maxAge: math.MaxInt32, // 성인 이상 상한 없음
+		},
+	},
+	{
+		keyword: "(초등반)",
+		limit: ageLimitRange{
+			unit:   ageUnitYear,
+			minAge: 8,
+			maxAge: 13,
+		},
+	},
+	{
+		keyword: "(초등)",
+		limit: ageLimitRange{
+			unit:   ageUnitYear,
+			minAge: 8,  // 초등학교 1학년(만 7세, 한국식 8세)
+			maxAge: 13, // 초등학교 6학년(만 12세, 한국식 13세)
+		},
+	},
+	{
+		keyword: "(성인~중학생이상)",
+		limit: ageLimitRange{
+			unit:   ageUnitYear,
+			minAge: 14,            // 중학교 1학년(만 13세, 한국식 14세)
+			maxAge: math.MaxInt32, // 상한 없음
+		},
+	},
+	{
+		keyword: "(성인)",
+		limit: ageLimitRange{
+			unit:   ageUnitYear,
+			minAge: 20,            // 성인(만 19세, 한국식 20세)
+			maxAge: math.MaxInt32, // 상한 없음
+		},
+	},
+	{
+		keyword: "(모든 연령)",
+		limit: ageLimitRange{
+			unit:   ageUnitYear,
+			minAge: 0,             // 연령 하한 없음
+			maxAge: math.MaxInt32, // 연령 상한 없음
+		},
+	},
+	{
+		keyword: "(모든연령",
+		limit: ageLimitRange{
+			unit:   ageUnitYear,
+			minAge: 0,             // 연령 하한 없음
+			maxAge: math.MaxInt32, // 연령 상한 없음
+		},
+	},
+}
+
 // AgeLimitRule 수강생의 연령(또는 개월 수)이 강좌의 수강 가능 범위를 벗어나면 해당 강좌를 제외합니다.
 type AgeLimitRule struct {
 	studentMonths int // 수강생의 나이를 개월 수로 환산한 값
@@ -131,6 +202,11 @@ func NewAgeLimitRule(months, age int) *AgeLimitRule {
 		studentMonths: months,
 		studentAge:    age,
 	}
+}
+
+// Name 필터링 사유별 집계 로그에 표시할 규칙 명칭을 반환합니다.
+func (r *AgeLimitRule) Name() string {
+	return "연령제한"
 }
 
 // IsExcluded 수강생의 연령이 강좌의 수강 가능 범위를 벗어나면 true를 반환합니다.
@@ -479,12 +555,12 @@ func extractAgeRange(lecture *domain.Lecture) (ageUnit, int, int, error) {
 	// [고정 패턴 9] nn개월~nnnn년, nn개월~nnnn년생 — N개월부터 특정 출생연도까지
 	// ------------------------------------------------------------------
 
-	// 매칭 예: "36개월~2015년생"
+	// 매칭 예: "36개월~2015년생", "48개월~2024년생"
 	match = monthToYear4Pattern.FindString(lecture.Title)
 	if len(match) > 0 {
 		parts := strings.Split(strings.ReplaceAll(strings.ReplaceAll(strings.ReplaceAll(match, "년생", ""), "년", ""), "-", "~"), "~")
 
-		minMonth, err := strconv.Atoi(strings.ReplaceAll(parts[0], "개월", ""))
+		month1, err := strconv.Atoi(strings.ReplaceAll(parts[0], "개월", ""))
 		if err != nil {
 			return ageUnitUnknown, 0, 0, err
 		}
@@ -493,22 +569,22 @@ func extractAgeRange(lecture *domain.Lecture) (ageUnit, int, int, error) {
 			return ageUnitUnknown, 0, 0, err
 		}
 
-		// 상한은 나이로 계산 후 개월 수(나이 * 12)로 변환하여 단위를 일치시킵니다.
-		maxMonth := (now.Year() - birthYear + 1) * 12
+		// 출생연도를 나이로 계산 후 개월 수(나이 * 12)로 변환하고, 표기 순서 역전에 대비해 min/max를 정규화합니다.
+		month2 := (now.Year() - birthYear + 1) * 12
 
-		return ageUnitMonth, minMonth, maxMonth, nil
+		return ageUnitMonth, min(month1, month2), max(month1, month2), nil
 	}
 
 	// ------------------------------------------------------------------
 	// [고정 패턴 10] nn개월~nn년, nn개월~nn년생 — N개월부터 특정 2자리 출생연도까지
 	// ------------------------------------------------------------------
 
-	// 매칭 예: "36개월~15년생"
+	// 매칭 예: "36개월~15년생", "48개월~24년생"
 	match = monthToYear2Pattern.FindString(lecture.Title)
 	if len(match) > 0 {
 		parts := strings.Split(strings.ReplaceAll(strings.ReplaceAll(strings.ReplaceAll(match, "년생", ""), "년", ""), "-", "~"), "~")
 
-		minMonth, err := strconv.Atoi(strings.ReplaceAll(parts[0], "개월", ""))
+		month1, err := strconv.Atoi(strings.ReplaceAll(parts[0], "개월", ""))
 		if err != nil {
 			return ageUnitUnknown, 0, 0, err
 		}
@@ -517,21 +593,21 @@ func extractAgeRange(lecture *domain.Lecture) (ageUnit, int, int, error) {
 			return ageUnitUnknown, 0, 0, err
 		}
 
-		maxMonth := (now.Year() - (2000 + birthYear) + 1) * 12
+		month2 := (now.Year() - (2000 + birthYear) + 1) * 12
 
-		return ageUnitMonth, minMonth, maxMonth, nil
+		return ageUnitMonth, min(month1, month2), max(month1, month2), nil
 	}
 
 	// ------------------------------------------------------------------
 	// [고정 패턴 11] nn세~nnnn년, nn세~nnnn년생 — N세부터 특정 출생연도까지
 	// ------------------------------------------------------------------
 
-	// 매칭 예: "5세~2015년생"
+	// 매칭 예: "5세~2015년생", "10세~2022년생"
 	match = yearToYear4Pattern.FindString(lecture.Title)
 	if len(match) > 0 {
 		parts := strings.Split(strings.ReplaceAll(strings.ReplaceAll(strings.ReplaceAll(match, "년생", ""), "년", ""), "-", "~"), "~")
 
-		minAge, err := strconv.Atoi(strings.ReplaceAll(parts[0], "세", ""))
+		age1, err := strconv.Atoi(strings.ReplaceAll(parts[0], "세", ""))
 		if err != nil {
 			return ageUnitUnknown, 0, 0, err
 		}
@@ -540,19 +616,21 @@ func extractAgeRange(lecture *domain.Lecture) (ageUnit, int, int, error) {
 			return ageUnitUnknown, 0, 0, err
 		}
 
-		return ageUnitYear, minAge, now.Year() - birthYear + 1, nil
+		age2 := now.Year() - birthYear + 1
+
+		return ageUnitYear, min(age1, age2), max(age1, age2), nil
 	}
 
 	// ------------------------------------------------------------------
 	// [고정 패턴 12] nn세~nn년, nn세~nn년생 — N세부터 특정 2자리 출생연도까지
 	// ------------------------------------------------------------------
 
-	// 매칭 예: "5세~15년생"
+	// 매칭 예: "5세~15년생", "10세~22년생"
 	match = yearToYear2Pattern.FindString(lecture.Title)
 	if len(match) > 0 {
 		parts := strings.Split(strings.ReplaceAll(strings.ReplaceAll(strings.ReplaceAll(match, "년생", ""), "년", ""), "-", "~"), "~")
 
-		minAge, err := strconv.Atoi(strings.ReplaceAll(parts[0], "세", ""))
+		age1, err := strconv.Atoi(strings.ReplaceAll(parts[0], "세", ""))
 		if err != nil {
 			return ageUnitUnknown, 0, 0, err
 		}
@@ -561,56 +639,19 @@ func extractAgeRange(lecture *domain.Lecture) (ageUnit, int, int, error) {
 			return ageUnitUnknown, 0, 0, err
 		}
 
-		return ageUnitYear, minAge, now.Year() - (2000 + birthYear) + 1, nil
+		age2 := now.Year() - (2000 + birthYear) + 1
+
+		return ageUnitYear, min(age1, age2), max(age1, age2), nil
 	}
 
 	// ------------------------------------------------------------------
 	// [특정 키워드 매핑] 정규식으로 파싱이 어려운 문자열 표기를 직접 처리
 	// ------------------------------------------------------------------
 
-	// 강좌명에 아래 키워드가 포함된 경우, 사전에 정의된 데이터 기반의 연령 범위를 반환합니다.
-	// 주의: 이 맵은 순서가 보장되지 않으므로, 키워드가 겹치는 강좌에서는 결과가 비결정적일 수 있습니다.
-	keywordAgeLimits := map[string]ageLimitRange{
-		"(초등)": {
-			unit:   ageUnitYear,
-			minAge: 8,  // 초등학교 1학년(만 7세, 한국식 8세)
-			maxAge: 13, // 초등학교 6학년(만 12세, 한국식 13세)
-		},
-		"(초등반)": {
-			unit:   ageUnitYear,
-			minAge: 8,
-			maxAge: 13,
-		},
-		"(모든연령": {
-			unit:   ageUnitYear,
-			minAge: 0,             // 연령 하한 없음
-			maxAge: math.MaxInt32, // 연령 상한 없음
-		},
-		"(모든 연령)": {
-			unit:   ageUnitYear,
-			minAge: 0,
-			maxAge: math.MaxInt32,
-		},
-		"(초등~성인)": {
-			unit:   ageUnitYear,
-			minAge: 8,             // 초등학생부터
-			maxAge: math.MaxInt32, // 성인 이상 상한 없음
-		},
-		"(성인~중학생이상)": {
-			unit:   ageUnitYear,
-			minAge: 14,            // 중학교 1학년(만 13세, 한국식 14세)
-			maxAge: math.MaxInt32, // 상한 없음
-		},
-		"(성인)": {
-			unit:   ageUnitYear,
-			minAge: 20,            // 성인(만 19세, 한국식 20세)
-			maxAge: math.MaxInt32, // 상한 없음
-		},
-	}
-
-	for keyword, limit := range keywordAgeLimits {
-		if strings.Contains(lecture.Title, keyword) {
-			return limit.unit, limit.minAge, limit.maxAge, nil
+	// 강좌명에 사전 정의된 키워드가 포함된 경우, 슬라이스에 정의된 결정적 우선순위에 따라 연령 범위를 반환합니다.
+	for _, entry := range keywordAgeLimits {
+		if strings.Contains(lecture.Title, entry.keyword) {
+			return entry.limit.unit, entry.limit.minAge, entry.limit.maxAge, nil
 		}
 	}
 

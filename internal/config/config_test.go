@@ -58,24 +58,73 @@ providers:
 			},
 		},
 		{
-			name: "실패: 검색연도(search_year) 필수값 누락",
+			name: "성공: 검색연도 및 검색시즌 생략 시 자동 감지 모드로 로드됨",
+			yamlContent: `
+student:
+  birth_year: 2016
+  birth_month: 5
+  birth_day: 15
+`,
+			wantErr: false,
+			validate: func(t *testing.T, cfg *Config) {
+				if cfg.SearchYear != "" || cfg.SearchSeason != "" {
+					t.Errorf("자동 감지 모드에서는 SearchYear/SearchSeason이 빈 문자열이어야 합니다: year=%q, season=%q", cfg.SearchYear, cfg.SearchSeason)
+				}
+			},
+		},
+		{
+			name: "성공: 검색연도 및 검색시즌이 공백일 때 자동 감지 모드로 로드됨",
+			yamlContent: `
+search_year: "  "
+search_season: ""
+student:
+  birth_year: 2016
+  birth_month: 5
+  birth_day: 15
+`,
+			wantErr: false,
+		},
+		{
+			name: "실패: 수강생 생년월일 누락",
+			yamlContent: `
+search_year: ""
+search_season: ""
+`,
+			wantErr:     true,
+			errContains: "student.birth_year",
+		},
+		{
+			name: "실패: 존재하지 않는 수강생 생년월일 (2월 30일)",
+			yamlContent: `
+search_year: ""
+search_season: ""
+student:
+  birth_year: 2025
+  birth_month: 2
+  birth_day: 30
+`,
+			wantErr:     true,
+			errContains: "유효한 달력 날짜가 아닙니다",
+		},
+		{
+			name: "실패: 검색연도(search_year)만 누락 (부분 입력)",
 			yamlContent: `
 search_season: "여름"
 student:
   birth_year: 2016
 `,
 			wantErr:     true,
-			errContains: "필수 파라미터인 검색연도(search_year) 및 검색시즌(search_season) 값이 누락",
+			errContains: "검색연도(search_year)와 검색시즌(search_season)은 둘 다 입력하거나, 자동 감지를 위해 둘 다 비워야 합니다",
 		},
 		{
-			name: "실패: 검색시즌(search_season) 필수값 누락",
+			name: "실패: 검색시즌(search_season)만 누락 (부분 입력)",
 			yamlContent: `
 search_year: "2026"
 student:
   birth_year: 2016
 `,
 			wantErr:     true,
-			errContains: "필수 파라미터인 검색연도(search_year) 및 검색시즌(search_season) 값이 누락",
+			errContains: "검색연도(search_year)와 검색시즌(search_season)은 둘 다 입력하거나, 자동 감지를 위해 둘 다 비워야 합니다",
 		},
 		{
 			name: "실패: 잘못된 YAML 형식 (파싱 오류)",

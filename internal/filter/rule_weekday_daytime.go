@@ -1,9 +1,11 @@
 package filter
 
 import (
+	"fmt"
 	"log"
 	"slices"
 	"strconv"
+	"strings"
 
 	"github.com/darkkaiser/culturelecture-scrape/internal/domain"
 )
@@ -27,20 +29,20 @@ func NewWeekdayDaytimeRule(holidays []string) *WeekdayDaytimeRule {
 	}
 }
 
-// IsExcluded 다음 두 조건을 모두 만족하는 강좌에 대해 true를 반환합니다.
+// Name 필터링 사유별 집계 로그에 표시할 규칙 명칭을 반환합니다.
+func (r *WeekdayDaytimeRule) Name() string {
+	return "평일주간"
+}
+
+// IsExcluded 다음 세 조건을 모두 만족하는 강좌에 대해 true를 반환합니다.
 //  1. 강좌 요일이 평일(월~금)에 해당하고
 //  2. 강좌 개강일이 공휴일 목록에 포함되지 않으며
 //  3. 강좌 시작 시각이 16시 미만(오전~오후 4시 이전)인 경우
 //
-// 시작 시간("hh:mm" 형식) 파싱에 실패한 강좌는 데이터 품질 오류로 판단하여 제외하지 않고 오류를 로그로 남깁니다.
+// 시작 시간("hh:mm" 또는 "h:mm" 형식) 파싱에 실패한 강좌는 데이터 품질 오류로 판단하여 제외하지 않고 오류를 로그로 남깁니다.
 func (r *WeekdayDaytimeRule) IsExcluded(lecture *domain.Lecture) bool {
 	if slices.Contains(r.weekdays, lecture.Weekday) && !slices.Contains(r.holidays, lecture.StartDate) {
-		if len(lecture.StartTime) < 2 {
-			log.Printf("데이터 형식 오류: 강좌 시작 시각 길이가 너무 짧습니다. (강좌명: %s, 입력된 시각: %s)", lecture.Title, lecture.StartTime)
-			return false
-		}
-
-		hour, err := strconv.Atoi(lecture.StartTime[:2])
+		hour, err := parseStartHour(lecture.StartTime)
 		if err != nil {
 			log.Printf("데이터 형식 오류: 강좌 시작 시각을 분석할 수 없습니다. (강좌명: %s, 입력된 시각: %s, 상세 원인: %v)", lecture.Title, lecture.StartTime, err)
 			return false
@@ -52,4 +54,29 @@ func (r *WeekdayDaytimeRule) IsExcluded(lecture *domain.Lecture) bool {
 	}
 
 	return false
+}
+
+// parseStartHour "HH:MM" 또는 한 자리 시("H:MM") 형식의 시각 문자열에서 시(0~23)를 안전하게 추출합니다.
+func parseStartHour(raw string) (int, error) {
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" {
+		return 0, fmt.Errorf("시작 시각이 비어 있습니다")
+	}
+
+	hourStr, minStr, ok := strings.Cut(trimmed, ":")
+	if !ok || strings.Contains(minStr, ":") {
+		return 0, fmt.Errorf("유효한 HH:MM 형식이 아닙니다")
+	}
+
+	hour, err := strconv.Atoi(hourStr)
+	if err != nil || hour < 0 || hour > 23 {
+		return 0, fmt.Errorf("시(hour) 값이 0~23 범위의 정수가 아닙니다")
+	}
+
+	minute, err := strconv.Atoi(minStr)
+	if err != nil || minute < 0 || minute > 59 {
+		return 0, fmt.Errorf("분(minute) 값이 0~59 범위의 정수가 아닙니다")
+	}
+
+	return hour, nil
 }

@@ -17,7 +17,7 @@ const (
 	defaultTimeout = 30 * time.Second
 
 	// defaultUserAgent HTTP 요청 시 자동으로 설정되는 User-Agent 헤더 값입니다.
-	defaultUserAgent = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/101.0.4951.67 Safari/537.36"
+	defaultUserAgent = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/143.0.0.0 Safari/537.36"
 )
 
 // Fetcher 스크래퍼에서 공통으로 사용하는 HTTP 통신 도우미 객체입니다.
