@@ -7,14 +7,14 @@
   </a>
 </p>
 
-대형마트 문화센터의 강좌 정보를 자동으로 수집하여 필터링하고 CSV 파일로 저장하는 도구입니다.
+대형마트 문화센터의 강좌 정보를 자동으로 수집하여 필터링하고 엑셀(`.xlsx`) 파일로 저장하는 도구입니다.
 
 ## 주요 기능
 
 - **다중 마트 지원**: 이마트, 홈플러스, 롯데마트 문화센터 강좌 동시 수집
 - **강력한 필터링**: 수강생 생년월일 기준 나이/개월 수 자동 계산 및 수강 불가 강좌 자동차단
-- **편리한 설정**: `culturelecture-scrape.yaml` 환결설정 파일을 통한 검색 조건 중앙 제어
-- **표준화된 출력**: 모든 마트의 강좌 데이터를 취합해 단일 CSV(`culturelecture-scrape-YYYY...csv`) 포맷으로 추출
+- **편리한 설정**: `culturelecture-scrape.yaml` 환경설정 파일을 통한 검색 조건 중앙 제어
+- **템플릿 기반 엑셀 출력**: `culturelecture-scrape.template.xlsx` 템플릿을 기반으로 개강일순 정렬·상세페이지 하이퍼링크·자동 필터가 적용된 단일 엑셀(`culturelecture-scrape-YYYYMMDDhhmmss.xlsx`) 포맷으로 추출
 
 ## 수집 대상 지점 (기본 설정)
 
@@ -44,16 +44,16 @@ go mod download
 go run ./cmd/culturelecture-scrape
 ```
 
-*(선택사항)* 설정 파일을 별도 경로로 지정하여 실행할 수도 있습니다:
+*(선택사항)* 설정 파일 또는 엑셀 템플릿 파일을 별도 경로로 지정하여 실행할 수도 있습니다:
 ```bash
-go run ./cmd/culturelecture-scrape -config /path/to/custom-config.yaml
+go run ./cmd/culturelecture-scrape -config /path/to/custom-config.yaml -template /path/to/custom-template.xlsx
 ```
 
 ## 출력 결과물
 
 | 파일명 | 설명 |
 |--------|------|
-| `culturelecture-scrape-YYYYMMDD-hhmmss.csv` | 통합 수집 및 필터링 된 최종 강좌 목록 |
+| `culturelecture-scrape-YYYYMMDDhhmmss.xlsx` | 템플릿 기반으로 통합 수집·필터링·정렬된 최종 강좌 엑셀 문서 |
 
 ## 🤝 Contributing
 

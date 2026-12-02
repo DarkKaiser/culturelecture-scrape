@@ -21,5 +21,5 @@ logs/
 .idea/
 
 # 결과 파일
-culturelecture-scrape.xlsx
 culturelecture-scrape-*.csv
+culturelecture-scrape-*.xlsx

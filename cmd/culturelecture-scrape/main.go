@@ -32,11 +32,13 @@ func run(args []string, mockScrapers ...scraper.Scraper) error {
 	// 1단계: 실행 인자 파싱 및 설정 파일 로드
 	// ------------------------------------------------------------------
 
-	// -config 플래그로 설정 파일의 경로를 직접 지정할 수 있으며, 생략 시에는
-	// 실행 파일과 같은 위치에 있는 culturelecture-scrape.yaml 파일을 자동으로 사용합니다.
+	// -config / -template 플래그로 설정 파일 및 엑셀 템플릿 파일의 경로를 직접 지정할 수 있으며,
+	// 생략 시에는 현재 작업 디렉터리의 culturelecture-scrape.yaml 및 culturelecture-scrape.template.xlsx를 자동으로 사용합니다.
 	var configPath string
+	var templatePath string
 	fs := flag.NewFlagSet("culturelecture-scrape", flag.ContinueOnError)
 	fs.StringVar(&configPath, "config", "culturelecture-scrape.yaml", "설정 파일 경로")
+	fs.StringVar(&templatePath, "template", "culturelecture-scrape.template.xlsx", "엑셀 출력 템플릿 파일 경로")
 	if err := fs.Parse(args); err != nil {
 		return fmt.Errorf("애플리케이션 실행 매개변수를 해석하는 과정에서 오류가 발생했습니다: %w", err)
 	}
@@ -46,6 +48,16 @@ func run(args []string, mockScrapers ...scraper.Scraper) error {
 	cfg, err := config.Load(configPath)
 	if err != nil {
 		return fmt.Errorf("애플리케이션 설정 초기화 중 치명적인 오류가 발생했습니다: %v", err)
+	}
+
+	// 엑셀 출력에 사용할 템플릿 파일이 존재하는지 수집 시작 전에 미리 검증합니다. (Fast-Fail)
+	// 강좌 수집에는 시간이 소요되므로, 템플릿 파일이 없거나 경로가 잘못된 경우 불필요한 수집을 방지합니다.
+	templateInfo, err := os.Stat(templatePath)
+	if err != nil {
+		return fmt.Errorf("템플릿 검증 오류: 지정된 경로(%s)에서 엑셀 템플릿 파일을 찾을 수 없습니다. 상세 오류: %w", templatePath, err)
+	}
+	if templateInfo.IsDir() {
+		return fmt.Errorf("템플릿 검증 오류: 지정된 엑셀 템플릿 경로(%s)가 파일이 아닌 디렉터리입니다", templatePath)
 	}
 
 	// 프로그램 시작 시 버전 정보와 제작자 정보를 출력합니다.
@@ -162,19 +174,19 @@ func run(args []string, mockScrapers ...scraper.Scraper) error {
 	// ------------------------------------------------------------------
 
 	// 수집된 전체 강좌 중 설정 파일에 정의된 조건(나이 제한, 요일/시간, 마감, 키워드 등)에 부합하지 않는 강좌를 걸러냅니다.
-	// 실제로 목록에서 삭제하는 것이 아니라, 각 강좌의 ScrapeExcluded 필드를 true로 표시하며, CSV 내보내기 단계에서 이 필드를 보고 제외합니다.
+	// 실제로 목록에서 삭제하는 것이 아니라, 각 강좌의 ScrapeExcluded 필드를 true로 표시하며, 엑셀 내보내기 단계에서 이 필드를 보고 제외합니다.
 	filter.Filter(lectures, studentMonths, studentAge, cfg.Holidays)
 
 	// ------------------------------------------------------------------
-	// 6단계: CSV 파일로 저장
+	// 6단계: 엑셀 파일로 저장
 	// ------------------------------------------------------------------
 
-	filename := fmt.Sprintf("culturelecture-scrape-%d%02d%02d%02d%02d%02d.csv", now.Year(), now.Month(), now.Day(), now.Hour(), now.Minute(), now.Second())
+	filename := fmt.Sprintf("culturelecture-scrape-%d%02d%02d%02d%02d%02d.xlsx", now.Year(), now.Month(), now.Day(), now.Hour(), now.Minute(), now.Second())
 
-	csvWriter := exporter.NewCSV(filename)
-	err = csvWriter.Export(lectures)
+	excelWriter := exporter.NewExcel(templatePath, filename)
+	err = excelWriter.Export(lectures)
 	if err != nil {
-		return fmt.Errorf("저장 오류: 수집된 강좌 데이터를 CSV 파일로 내보내는 데 실패하였습니다. 상세 오류: %v", err)
+		return fmt.Errorf("저장 오류: 수집된 강좌 데이터를 엑셀 파일로 내보내는 데 실패하였습니다. 상세 오류: %v", err)
 	}
 
 	return nil
