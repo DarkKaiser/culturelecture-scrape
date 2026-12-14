@@ -87,7 +87,7 @@ providers:
 
 | 설정 키 | 필수 여부 | 설명 |
 | :--- | :---: | :--- |
-| `search_year`, `search_season` | 선택 | 둘 다 비워두면 **자동 감지 모드**로 동작합니다. 특정 학기만 조회할 때는 두 값을 모두 입력합니다. (`search_season`: `"봄"`, `"여름"`, `"가을"`, `"겨울"`) |
+| `search_year`, `search_season` | 선택 | 둘 다 비워두면 **자동 감지 모드**로 동작합니다. 특정 학기만 조회할 때는 두 값을 모두 입력합니다. (`search_season`: `"봄"`, `"여름"`, `"가을"`, `"겨울"`, 롯데마트 조회에 적용되며 이마트는 항상 현재 모집 중인 강좌를 수집) |
 | `student.birth_year` / `birth_month` / `birth_day` | 필수 | 수강생 생년월일. 연령(`세`) 및 만 개월 수 계산과 달력 날짜 유효성 검증에 사용됩니다. |
 | `holidays` | 선택 | 평일이라도 주말처럼 수강 가능한 공휴일/휴무일 목록 (`YYYY-MM-DD` 형식). |
 | `providers.emart.api_key` | 필수 | 이마트 문화센터 GraphQL API(`AWS AppSync`) 인증용 `x-api-key` 토큰. |
